@@ -12,14 +12,15 @@
 #include <QSlider>
 #include <QStackedWidget>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace slate {
 
 SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePalette& theme, QWidget* parent)
     : QDialog(parent), prefs_(prefs), theme_(theme) {
     setWindowTitle("Slate Settings");
-    resize(800, 580);
-    setMinimumSize(760, 540);
+    resize(840, 620);
+    setMinimumSize(780, 560);
 
     const QString bg = theme_.isDark ? "#181A22" : "#FFFFFF";
     const QString sideBg = theme_.isDark ? "#12141B" : "#F1F5F9";
@@ -53,7 +54,7 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
 
     // Sidebar
     auto* navWrap = new QWidget(this);
-    navWrap->setFixedWidth(195);
+    navWrap->setFixedWidth(200);
     navWrap->setStyleSheet(QString("background: %1; border-right: 1px solid %2;").arg(sideBg, border));
     auto* navLay = new QVBoxLayout(navWrap);
     navLay->setContentsMargins(12, 22, 12, 16);
@@ -63,9 +64,13 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
 
     auto* nav = new QListWidget(navWrap);
     nav->setStyleSheet("border: none;");
-    nav->addItems({"Document", "Appearance", "Tool Palettes"});
+    nav->addItems({"Document", "Drawing & Tools", "Appearance", "Tool Palettes"});
     nav->setCurrentRow(0);
     navLay->addWidget(nav, 1);
+
+    auto* verLbl = new QLabel(QString("Slate v%1").arg(SLATE_VERSION), navWrap);
+    verLbl->setStyleSheet(QString("color: %1; font-size: 11px; border: none; padding: 4px 8px;").arg(muted));
+    navLay->addWidget(verLbl);
     root->addWidget(navWrap);
 
     // Content area
@@ -74,17 +79,22 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     right->setSpacing(14);
     auto* stack = new QStackedWidget(this);
 
+    auto makeHeader = [&](const QString& title, const QString& sub, QVBoxLayout* target) {
+        auto* t = new QLabel(title);
+        t->setStyleSheet("font-size: 20px; font-weight: 700;");
+        auto* s = new QLabel(sub);
+        s->setWordWrap(true);
+        s->setStyleSheet(QString("color: %1; margin-bottom: 6px;").arg(muted));
+        target->addWidget(t);
+        target->addWidget(s);
+    };
+
     // --- Page 0: Document Defaults ---
     auto* docPage = new QWidget();
     auto* docLay = new QVBoxLayout(docPage);
     docLay->setContentsMargins(0, 0, 0, 0);
     docLay->setSpacing(12);
-    auto* docTitle = new QLabel("Document Defaults");
-    docTitle->setStyleSheet("font-size: 20px; font-weight: 700;");
-    auto* docSub = new QLabel("Applied when Slate opens a new board.");
-    docSub->setStyleSheet(QString("color: %1; margin-bottom: 6px;").arg(muted));
-    docLay->addWidget(docTitle);
-    docLay->addWidget(docSub);
+    makeHeader("Document Defaults", "Applied whenever Slate opens a blank board or you choose New Board.", docLay);
 
     auto* docForm = new QFormLayout();
     docForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -187,20 +197,96 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
 
     auto* bordersCheck = new QCheckBox("Show page borders in Fixed / Continuous modes");
     bordersCheck->setChecked(prefs_.value("show_page_borders", true).toBool());
+    auto* savePromptCheck = new QCheckBox("Prompt to save unsaved changes before closing");
+    savePromptCheck->setChecked(prefs_.value("prompt_save_on_close", true).toBool());
     docLay->addLayout(docForm);
     docLay->addSpacing(6);
     docLay->addWidget(bordersCheck);
+    docLay->addWidget(savePromptCheck);
     docLay->addStretch();
     stack->addWidget(docPage);
 
-    // --- Page 1: Appearance ---
+    // --- Page 1: Drawing & Tools ---
+    auto* drawPage = new QWidget();
+    auto* drawLay = new QVBoxLayout(drawPage);
+    drawLay->setContentsMargins(0, 0, 0, 0);
+    drawLay->setSpacing(12);
+    makeHeader("Drawing & Tools", "Tune ink smoothing, stylus pressure, eraser behavior, and laser fade timing.", drawLay);
+
+    auto* drawForm = new QFormLayout();
+    drawForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    drawForm->setHorizontalSpacing(22);
+    drawForm->setVerticalSpacing(14);
+
+    const int defPenW = prefs_.value("default_pen_width", 4).toInt();
+    auto* penWLbl = new QLabel(QString("Default Pen Width (%1 px)").arg(defPenW));
+    auto* penWSlider = new QSlider(Qt::Horizontal);
+    penWSlider->setMinimumWidth(240);
+    penWSlider->setRange(1, 20);
+    penWSlider->setValue(defPenW);
+    connect(penWSlider, &QSlider::valueChanged, this, [penWLbl](int v) {
+        penWLbl->setText(QString("Default Pen Width (%1 px)").arg(v));
+    });
+    drawForm->addRow(penWLbl, penWSlider);
+
+    const int defHlW = prefs_.value("default_highlighter_width", 36).toInt();
+    auto* hlWLbl = new QLabel(QString("Default Highlighter (%1 px)").arg(defHlW));
+    auto* hlWSlider = new QSlider(Qt::Horizontal);
+    hlWSlider->setMinimumWidth(240);
+    hlWSlider->setRange(16, 72);
+    hlWSlider->setValue(defHlW);
+    connect(hlWSlider, &QSlider::valueChanged, this, [hlWLbl](int v) {
+        hlWLbl->setText(QString("Default Highlighter (%1 px)").arg(v));
+    });
+    drawForm->addRow(hlWLbl, hlWSlider);
+
+    const int defEr = prefs_.value("default_eraser_radius", 24).toInt();
+    auto* erLbl = new QLabel(QString("Default Eraser Size (%1 px)").arg(defEr));
+    auto* erSlider = new QSlider(Qt::Horizontal);
+    erSlider->setMinimumWidth(240);
+    erSlider->setRange(10, 80);
+    erSlider->setValue(defEr);
+    connect(erSlider, &QSlider::valueChanged, this, [erLbl](int v) {
+        erLbl->setText(QString("Default Eraser Size (%1 px)").arg(v));
+    });
+    drawForm->addRow(erLbl, erSlider);
+
+    const int defLaser = prefs_.value("laser_fade_ms", 650).toInt();
+    auto* laserLbl = new QLabel(QString("Laser Fade Time (%1 ms)").arg(defLaser));
+    auto* laserSlider = new QSlider(Qt::Horizontal);
+    laserSlider->setMinimumWidth(240);
+    laserSlider->setRange(250, 1500);
+    laserSlider->setSingleStep(50);
+    laserSlider->setValue(defLaser);
+    connect(laserSlider, &QSlider::valueChanged, this, [laserLbl](int v) {
+        laserLbl->setText(QString("Laser Fade Time (%1 ms)").arg(v));
+    });
+    drawForm->addRow(laserLbl, laserSlider);
+
+    auto* pressureCheck = new QCheckBox("Enable stylus pressure sensitivity");
+    pressureCheck->setChecked(prefs_.value("pressure_sensitivity", true).toBool());
+    auto* smoothCheck = new QCheckBox("Smooth handwriting strokes (quadratic Bézier)");
+    smoothCheck->setChecked(prefs_.value("smooth_ink", true).toBool());
+    auto* eraserPreviewCheck = new QCheckBox("Fade items smoothly while erasing (uncheck for instant delete)");
+    eraserPreviewCheck->setChecked(prefs_.value("eraser_fade_preview", true).toBool());
+    auto* autoSelectImgCheck = new QCheckBox("Switch to Select tool after inserting an image");
+    autoSelectImgCheck->setChecked(prefs_.value("auto_select_image", true).toBool());
+
+    drawLay->addLayout(drawForm);
+    drawLay->addSpacing(8);
+    drawLay->addWidget(pressureCheck);
+    drawLay->addWidget(smoothCheck);
+    drawLay->addWidget(eraserPreviewCheck);
+    drawLay->addWidget(autoSelectImgCheck);
+    drawLay->addStretch();
+    stack->addWidget(drawPage);
+
+    // --- Page 2: Appearance ---
     auto* appPage = new QWidget();
     auto* appLay = new QVBoxLayout(appPage);
     appLay->setContentsMargins(0, 0, 0, 0);
     appLay->setSpacing(12);
-    auto* appTitle = new QLabel("Appearance");
-    appTitle->setStyleSheet("font-size: 20px; font-weight: 700;");
-    appLay->addWidget(appTitle);
+    makeHeader("Appearance", "Customize theme, accent color, toolbar layout, and cursor style.", appLay);
 
     auto* appForm = new QFormLayout();
     appForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -255,26 +341,32 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     dockPos->setCurrentIndex(prefs_.value("toolbar_pos", "top").toString() == "bottom" ? 1 : 0);
     appForm->addRow("Toolbar Position", dockPos);
 
+    auto* cursorCombo = new QComboBox();
+    cursorCombo->addItem("Plus / Crosshair", "crosshair");
+    cursorCombo->addItem("Minimal Dot", "dot");
+    cursorCombo->addItem("Ink Ring", "ring");
+    cursorCombo->addItem("System Arrow", "system");
+    const QString curCursor = prefs_.value("cursor_style", "crosshair").toString();
+    cursorCombo->setCurrentIndex(std::max(0, cursorCombo->findData(curCursor)));
+    appForm->addRow("Pen Cursor", cursorCombo);
+
     auto* showZoom = new QCheckBox("Show floating zoom controls");
     showZoom->setChecked(prefs_.value("show_zoom", true).toBool());
+    auto* showScroll = new QCheckBox("Show vertical scrollbar on paged / PDF boards");
+    showScroll->setChecked(prefs_.value("show_scrollbar", true).toBool());
     appLay->addLayout(appForm);
     appLay->addSpacing(8);
     appLay->addWidget(showZoom);
+    appLay->addWidget(showScroll);
     appLay->addStretch();
     stack->addWidget(appPage);
 
-    // --- Page 2: Tool Palettes (FULL EDITABLE SWATCH PALETTES) ---
+    // --- Page 3: Tool Palettes ---
     auto* palPage = new QWidget();
     auto* palLay = new QVBoxLayout(palPage);
     palLay->setContentsMargins(0, 0, 0, 0);
     palLay->setSpacing(14);
-    auto* palTitle = new QLabel("Tool Palettes");
-    palTitle->setStyleSheet("font-size: 20px; font-weight: 700;");
-    auto* palSub = new QLabel("Click any swatch below to customize the colors shown in the Pen and Highlighter tool drawers.");
-    palSub->setWordWrap(true);
-    palSub->setStyleSheet(QString("color: %1;").arg(muted));
-    palLay->addWidget(palTitle);
-    palLay->addWidget(palSub);
+    makeHeader("Tool Palettes", "Click any swatch below to customize the colors shown in the Pen and Highlighter drawers.", palLay);
 
     const QStringList defaultPenList = [&]() {
         QStringList l;
@@ -370,9 +462,20 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
         prefs_["default_grid_opacity"] = opSlider->value() / 100.0;
         prefs_["default_bg_color"] = *chosenBg;
         prefs_["show_page_borders"] = bordersCheck->isChecked();
+        prefs_["prompt_save_on_close"] = savePromptCheck->isChecked();
+        prefs_["default_pen_width"] = penWSlider->value();
+        prefs_["default_highlighter_width"] = hlWSlider->value();
+        prefs_["default_eraser_radius"] = erSlider->value();
+        prefs_["laser_fade_ms"] = laserSlider->value();
+        prefs_["pressure_sensitivity"] = pressureCheck->isChecked();
+        prefs_["smooth_ink"] = smoothCheck->isChecked();
+        prefs_["eraser_fade_preview"] = eraserPreviewCheck->isChecked();
+        prefs_["auto_select_image"] = autoSelectImgCheck->isChecked();
         prefs_["theme"] = themeCombo->currentData().toString();
         prefs_["toolbar_pos"] = dockPos->currentData().toString();
+        prefs_["cursor_style"] = cursorCombo->currentData().toString();
         prefs_["show_zoom"] = showZoom->isChecked();
+        prefs_["show_scrollbar"] = showScroll->isChecked();
         prefs_["accent_color"] = *chosenAccent;
         prefs_["pen_palette"] = *penPalette;
         prefs_["highlighter_palette"] = *hlPalette;

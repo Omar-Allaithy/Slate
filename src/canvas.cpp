@@ -4,6 +4,7 @@
 #include <QBuffer>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QEnterEvent>
 #include <QFileInfo>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -59,7 +60,7 @@ SlateCanvas::SlateCanvas(const ThemePalette& theme, QWidget* parent)
         auto prune = [now](QVector<TrailPoint>& tr, qint64 life) {
             while (!tr.isEmpty() && (now - tr.first().timeMs) > life) tr.removeFirst();
         };
-        prune(laserTrail_, 650);
+        prune(laserTrail_, laserFadeMs);
         prune(eraserTrail_, 240);
         if (laserTrail_.isEmpty() && eraserTrail_.isEmpty()) {
             trailTimer_.stop();
@@ -88,6 +89,92 @@ QRectF SlateCanvas::visibleWorldRect() const {
     return QRectF(tl, br).normalized();
 }
 
+void SlateCanvas::updateToolCursor() {
+    const QString et = effectiveTool();
+    if (et == "eraser") {
+        setCursor(Qt::BlankCursor);
+        showEraserCursor_ = true;
+        return;
+    }
+    showEraserCursor_ = false;
+    if (et == "pan") {
+        setCursor(panning_ ? Qt::ClosedHandCursor : Qt::OpenHandCursor);
+        return;
+    }
+    if (et == "pen" || et == "highlighter" || et == "rainbow") {
+        if (cursorStyle == "system") {
+            setCursor(Qt::ArrowCursor);
+            return;
+        }
+        if (cursorStyle == "crosshair") {
+            setCursor(Qt::CrossCursor);
+            return;
+        }
+        constexpr int sz = 28;
+        constexpr int dpr = 2;
+        QPixmap pm(sz * dpr, sz * dpr);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QPointF c(sz * 0.5, sz * 0.5);
+        const QColor ink = (et == "highlighter") ? QColor(highlighterColor)
+                           : (et == "rainbow")   ? QColor("#38BDF8")
+                                                 : QColor(strokeColor);
+        if (cursorStyle == "dot") {
+            p.setPen(QPen(QColor(0, 0, 0, 180), 2.0));
+            p.setBrush(ink);
+            p.drawEllipse(c, 3.6, 3.6);
+            p.setPen(QPen(QColor(255, 255, 255, 220), 0.9));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(c, 4.6, 4.6);
+        } else {
+            const double r = (et == "highlighter")
+                                 ? std::clamp(highlighterWidth * zoom * 0.5, 6.0, 12.0)
+                                 : std::clamp(strokeWidth * zoom * 0.5, 3.0, 10.0);
+            p.setPen(QPen(QColor(0, 0, 0, 175), 2.4));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(c, r, r);
+
+            p.setPen(QPen(QColor(255, 255, 255, 230), 1.2));
+            p.drawEllipse(c, r, r);
+
+            p.setPen(Qt::NoPen);
+            p.setBrush(ink);
+            p.drawEllipse(c, std::min(3.0, std::max(1.8, r * 0.45)), std::min(3.0, std::max(1.8, r * 0.45)));
+        }
+        p.end();
+        setCursor(QCursor(pm, sz / 2, sz / 2));
+        return;
+    }
+    if (et == "laser") {
+        constexpr int sz = 24;
+        constexpr int dpr = 2;
+        QPixmap pm(sz * dpr, sz * dpr);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QPointF c(sz * 0.5, sz * 0.5);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(244, 63, 94, 85));
+        p.drawEllipse(c, 9.0, 9.0);
+        p.setBrush(QColor(255, 45, 85, 230));
+        p.drawEllipse(c, 4.5, 4.5);
+        p.setBrush(Qt::white);
+        p.drawEllipse(c, 2.0, 2.0);
+        p.end();
+        setCursor(QCursor(pm, sz / 2, sz / 2));
+        return;
+    }
+    if (et == "rect" || et == "ellipse" || et == "diamond" || et == "triangle" ||
+        et == "line" || et == "arrow" || et == "note" || et == "text") {
+        setCursor(Qt::CrossCursor);
+        return;
+    }
+    setCursor(Qt::ArrowCursor);
+}
+
 void SlateCanvas::setZoom(double newZoom, const QPointF* anchorScreen) {
     newZoom = std::clamp(newZoom, 0.15, 6.0);
     if (std::abs(newZoom - zoom) < 1e-4) return;
@@ -95,6 +182,7 @@ void SlateCanvas::setZoom(double newZoom, const QPointF* anchorScreen) {
     const QPointF worldBefore = screenToWorld(anchor);
     zoom = newZoom;
     offset = QPointF(anchor.x() - worldBefore.x() * zoom, anchor.y() - worldBefore.y() * zoom);
+    updateToolCursor();
     emit zoomChanged(zoom);
     emit scrollChanged();
     update();
@@ -219,39 +307,45 @@ void SlateCanvas::updateCurrentPageFromScroll() {
     }
 }
 
-QVector<std::shared_ptr<BoardItem>> SlateCanvas::cloneItems() const {
-    QVector<std::shared_ptr<BoardItem>> snap;
-    snap.reserve(items.size());
+SlateCanvas::UndoSnapshot SlateCanvas::makeSnapshot() const {
+    UndoSnapshot snap;
+    snap.items.reserve(items.size());
     for (const auto& it : items) {
-        if (it) snap.append(it->clone());
+        if (it) snap.items.append(it->clone());
     }
+    snap.lockedIds = lockedIds;
+    snap.pageOffsets = pageOffsets;
     return snap;
 }
 
+void SlateCanvas::applySnapshot(const UndoSnapshot& snap) {
+    items = snap.items;
+    lockedIds = snap.lockedIds;
+    pageOffsets = snap.pageOffsets;
+    selectedIds.clear();
+    emit selectionChanged(0);
+    emit pdfPagesChanged(0, hasPdf() ? static_cast<int>(pageOffsets.size()) : (isPagedMode() ? pageCount : 0));
+    emit scrollChanged();
+    emit boardModified();
+    update();
+}
+
 void SlateCanvas::pushUndo() {
-    undoStack_.append(cloneItems());
+    undoStack_.append(makeSnapshot());
     if (undoStack_.size() > 80) undoStack_.removeFirst();
     redoStack_.clear();
 }
 
 void SlateCanvas::undo() {
     if (undoStack_.isEmpty()) return;
-    redoStack_.append(cloneItems());
-    items = undoStack_.takeLast();
-    selectedIds.clear();
-    emit selectionChanged(0);
-    emit boardModified();
-    update();
+    redoStack_.append(makeSnapshot());
+    applySnapshot(undoStack_.takeLast());
 }
 
 void SlateCanvas::redo() {
     if (redoStack_.isEmpty()) return;
-    undoStack_.append(cloneItems());
-    items = redoStack_.takeLast();
-    selectedIds.clear();
-    emit selectionChanged(0);
-    emit boardModified();
-    update();
+    undoStack_.append(makeSnapshot());
+    applySnapshot(redoStack_.takeLast());
 }
 
 void SlateCanvas::clearBoard() {
@@ -356,11 +450,14 @@ void SlateCanvas::insertImageBytes(const QByteArray& bytes, const QString&) {
     item->cachedImage = img;
     items.append(item);
 
-    selectedIds.clear();
-    selectedIds.insert(item->id);
-    tool = "select";
-    emit selectionChanged(1);
-    emit imageInserted();
+    if (autoSelectImage) {
+        selectedIds.clear();
+        selectedIds.insert(item->id);
+        tool = "select";
+        updateToolCursor();
+        emit selectionChanged(1);
+        emit imageInserted();
+    }
     emit boardModified();
     update();
 }
@@ -583,7 +680,7 @@ bool SlateCanvas::exportPng(const QString& path, QString* errOut) {
 
 BoardState SlateCanvas::snapshotState() const {
     BoardState s;
-    s.items = cloneItems();
+    s.items = makeSnapshot().items;
     s.bgColor = bgColor.name();
     s.bgPattern = bgPattern;
     s.gridSpacing = gridSpacing;
@@ -692,31 +789,52 @@ void SlateCanvas::paintStroke(QPainter& p, const BoardItem& it, double alphaMul)
     if (it.points.size() < 2) return;
     p.save();
     const bool isHighlighter = (it.penType == "highlighter");
+    const bool isFadingPreview = (alphaMul < 0.99);
     QColor col(it.color);
     col.setAlphaF(std::clamp(it.opacity * alphaMul, 0.0, 1.0));
     const Qt::PenCapStyle cap = isHighlighter ? Qt::FlatCap : Qt::RoundCap;
     const Qt::PenJoinStyle join = isHighlighter ? Qt::BevelJoin : Qt::RoundJoin;
     p.setBrush(Qt::NoBrush);
 
-    if (it.penType == "rainbow") {
-        for (int i = 1; i < it.points.size(); ++i) {
-            QColor rc = QColor::fromHsvF(std::fmod(i * 0.028, 1.0), 0.85, 1.0, it.opacity * alphaMul);
-            p.setPen(QPen(rc, std::max(1.0, it.width * (0.6 + 0.8 * it.points[i].pressure)), Qt::SolidLine, cap, join));
-            p.drawLine(QPointF(it.points[i - 1].x, it.points[i - 1].y), QPointF(it.points[i].x, it.points[i].y));
-        }
-    } else if (isHighlighter || it.style != "solid") {
+    auto buildPath = [&]() {
         QPainterPath path;
         path.moveTo(it.points[0].x, it.points[0].y);
-        for (int i = 1; i < it.points.size() - 1; ++i) {
-            const QPointF mid((it.points[i].x + it.points[i + 1].x) * 0.5,
-                              (it.points[i].y + it.points[i + 1].y) * 0.5);
-            path.quadTo(it.points[i].x, it.points[i].y, mid.x(), mid.y());
+        if (smoothInk && it.points.size() >= 3) {
+            for (int i = 1; i < it.points.size() - 1; ++i) {
+                const QPointF mid((it.points[i].x + it.points[i + 1].x) * 0.5,
+                                  (it.points[i].y + it.points[i + 1].y) * 0.5);
+                path.quadTo(it.points[i].x, it.points[i].y, mid.x(), mid.y());
+            }
+            path.lineTo(it.points.last().x, it.points.last().y);
+        } else {
+            for (int i = 1; i < it.points.size(); ++i) {
+                path.lineTo(it.points[i].x, it.points[i].y);
+            }
         }
-        path.lineTo(it.points.last().x, it.points.last().y);
-        p.setPen(QPen(col, it.width, toQtPenStyle(it.style), cap, join));
-        p.drawPath(path);
+        return path;
+    };
+
+    if (it.penType == "rainbow" && !isFadingPreview) {
+        for (int i = 1; i < it.points.size(); ++i) {
+            QColor rc = QColor::fromHsvF(std::fmod(i * 0.028, 1.0), 0.85, 1.0, it.opacity * alphaMul);
+            const double w = pressureSensitivity
+                                 ? std::max(1.0, it.width * (0.6 + 0.8 * it.points[i].pressure))
+                                 : it.width;
+            p.setPen(QPen(rc, w, Qt::SolidLine, cap, join));
+            p.drawLine(QPointF(it.points[i - 1].x, it.points[i - 1].y), QPointF(it.points[i].x, it.points[i].y));
+        }
+    } else if (isHighlighter || it.style != "solid" || isFadingPreview || !pressureSensitivity) {
+        // Single unified path avoids double-blended dots/balls when translucent or previewing erase
+        if (it.penType == "rainbow" && isFadingPreview) {
+            QColor fadeCol(148, 163, 184);
+            fadeCol.setAlphaF(std::clamp(it.opacity * alphaMul, 0.0, 1.0));
+            p.setPen(QPen(fadeCol, it.width, toQtPenStyle(it.style), cap, join));
+        } else {
+            p.setPen(QPen(col, it.width, toQtPenStyle(it.style), cap, join));
+        }
+        p.drawPath(buildPath());
     } else {
-        // Variable-pressure smooth segments
+        // Variable-pressure smooth segments (opaque solid ink)
         for (int i = 1; i < it.points.size(); ++i) {
             const double w = std::max(0.8, it.width * (0.45 + 0.85 * it.points[i].pressure));
             p.setPen(QPen(col, w, Qt::SolidLine, cap, join));
@@ -835,22 +953,29 @@ void SlateCanvas::paintTaperedTrail(QPainter& p, const QVector<TrailPoint>& trai
     if (trail.isEmpty()) return;
     const qint64 now = clock_.elapsed();
 
-    auto buildRibbon = [&](double widthScale) {
+    // Split into independent strokes so lifting the pen never bridges a line to the previous trail
+    QVector<QVector<TrailPoint>> segments;
+    for (const auto& pt : trail) {
+        if (segments.isEmpty() || pt.breakBefore) segments.emplaceBack();
+        segments.last().append(pt);
+    }
+
+    auto buildRibbon = [now, maxWidth, lifeMs](const QVector<TrailPoint>& seg, double widthScale) {
         QVector<QPointF> leftSide, rightSide;
-        leftSide.reserve(trail.size());
-        rightSide.reserve(trail.size());
-        for (int i = 0; i < trail.size(); ++i) {
-            const double age = std::clamp(1.0 - static_cast<double>(now - trail[i].timeMs) / lifeMs, 0.0, 1.0);
+        leftSide.reserve(seg.size());
+        rightSide.reserve(seg.size());
+        for (int i = 0; i < seg.size(); ++i) {
+            const double age = std::clamp(1.0 - static_cast<double>(now - seg[i].timeMs) / lifeMs, 0.0, 1.0);
             const double halfW = maxWidth * widthScale * 0.5 * age * age;
             QPointF tan;
-            if (trail.size() == 1) tan = QPointF(1, 0);
-            else if (i == 0) tan = trail[1].pos - trail[0].pos;
-            else if (i == trail.size() - 1) tan = trail[i].pos - trail[i - 1].pos;
-            else tan = trail[i + 1].pos - trail[i - 1].pos;
+            if (seg.size() == 1) tan = QPointF(1, 0);
+            else if (i == 0) tan = seg[1].pos - seg[0].pos;
+            else if (i == seg.size() - 1) tan = seg[i].pos - seg[i - 1].pos;
+            else tan = seg[i + 1].pos - seg[i - 1].pos;
             const double len = std::hypot(tan.x(), tan.y());
             const QPointF n = len > 1e-4 ? QPointF(-tan.y() / len, tan.x() / len) : QPointF(0, 0);
-            leftSide.append(trail[i].pos + n * halfW);
-            rightSide.append(trail[i].pos - n * halfW);
+            leftSide.append(seg[i].pos + n * halfW);
+            rightSide.append(seg[i].pos - n * halfW);
         }
         QPolygonF ribbon;
         for (const auto& pt : leftSide) ribbon.append(pt);
@@ -862,38 +987,33 @@ void SlateCanvas::paintTaperedTrail(QPainter& p, const QVector<TrailPoint>& trai
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setPen(Qt::NoPen);
 
-    if (glow) {
-        // Real laser pointer: soft wide halo + bright crimson mid + hot white core + glowing tip dot
-        if (trail.size() >= 2) {
-            QColor outer(244, 63, 94, 52);
-            p.setBrush(outer);
-            p.drawPolygon(buildRibbon(2.4));
+    for (const auto& seg : segments) {
+        if (seg.isEmpty()) continue;
+        if (glow) {
+            if (seg.size() >= 2) {
+                p.setBrush(QColor(244, 63, 94, 52));
+                p.drawPolygon(buildRibbon(seg, 2.4));
 
-            QColor mid(255, 45, 85, 165);
-            p.setBrush(mid);
-            p.drawPolygon(buildRibbon(1.2));
+                p.setBrush(QColor(255, 45, 85, 165));
+                p.drawPolygon(buildRibbon(seg, 1.2));
 
-            QColor core(255, 241, 242, 245);
-            p.setBrush(core);
-            p.drawPolygon(buildRibbon(0.42));
+                p.setBrush(QColor(255, 241, 242, 245));
+                p.drawPolygon(buildRibbon(seg, 0.42));
+            }
+            const QPointF tip = seg.last().pos;
+            const double tipAge = std::clamp(1.0 - static_cast<double>(now - seg.last().timeMs) / lifeMs, 0.0, 1.0);
+            if (tipAge > 0.05) {
+                p.setBrush(QColor(244, 63, 94, static_cast<int>(80 * tipAge)));
+                p.drawEllipse(tip, 15.0 * tipAge, 15.0 * tipAge);
+                p.setBrush(QColor(255, 45, 85, static_cast<int>(220 * tipAge)));
+                p.drawEllipse(tip, 7.2 * tipAge, 7.2 * tipAge);
+                p.setBrush(QColor(255, 255, 255, static_cast<int>(255 * tipAge)));
+                p.drawEllipse(tip, 3.4 * tipAge, 3.4 * tipAge);
+            }
+        } else if (seg.size() >= 2) {
+            p.setBrush(baseColor);
+            p.drawPolygon(buildRibbon(seg, 1.0));
         }
-
-        const QPointF tip = trail.last().pos;
-        const double tipAge = std::clamp(1.0 - static_cast<double>(now - trail.last().timeMs) / lifeMs, 0.0, 1.0);
-        if (tipAge > 0.05) {
-            QColor halo(244, 63, 94, static_cast<int>(80 * tipAge));
-            p.setBrush(halo);
-            p.drawEllipse(tip, 15.0 * tipAge, 15.0 * tipAge);
-            QColor ring(255, 45, 85, static_cast<int>(220 * tipAge));
-            p.setBrush(ring);
-            p.drawEllipse(tip, 7.2 * tipAge, 7.2 * tipAge);
-            QColor hot(255, 255, 255, static_cast<int>(255 * tipAge));
-            p.setBrush(hot);
-            p.drawEllipse(tip, 3.4 * tipAge, 3.4 * tipAge);
-        }
-    } else if (trail.size() >= 2) {
-        p.setBrush(baseColor);
-        p.drawPolygon(buildRibbon(1.0));
     }
     p.restore();
 }
@@ -985,7 +1105,7 @@ void SlateCanvas::paintEvent(QPaintEvent*) {
     }
 
     // Smooth tapered trails (screen space, zero beads)
-    paintTaperedTrail(p, laserTrail_, QColor(244, 63, 94, 240), 10.0, 650, true);
+    paintTaperedTrail(p, laserTrail_, QColor(244, 63, 94, 240), 10.0, laserFadeMs, true);
     paintTaperedTrail(p, eraserTrail_, theme_.isDark ? QColor(226, 232, 240, 170) : QColor(71, 85, 105, 160), 12.0, 240, false);
 
     if (showEraserCursor_ && effectiveTool() == "eraser") {
@@ -1047,6 +1167,29 @@ bool SlateCanvas::strokeHitsEraser(const BoardItem& it, const QPointF& worldPos,
 }
 
 void SlateCanvas::applyEraserAt(const QPointF& worldPos) {
+    if (!eraserFadePreview) {
+        QSet<QString> toDelete;
+        for (const auto& it : items) {
+            if (!it || lockedIds.contains(it->id)) continue;
+            bool hit = false;
+            if (it->kind == BoardItem::Kind::Stroke) {
+                hit = strokeHitsEraser(*it, worldPos, eraserRadius);
+            } else {
+                hit = it->boundingRect().adjusted(-eraserRadius * 0.5, -eraserRadius * 0.5,
+                                                  eraserRadius * 0.5, eraserRadius * 0.5).contains(worldPos);
+            }
+            if (hit) toDelete.insert(it->id);
+        }
+        if (!toDelete.isEmpty()) {
+            pushUndo();
+            items.erase(std::remove_if(items.begin(), items.end(), [&](const auto& it) {
+                return it && toDelete.contains(it->id);
+            }), items.end());
+            emit boardModified();
+            update();
+        }
+        return;
+    }
     bool changed = false;
     for (const auto& it : items) {
         if (!it || lockedIds.contains(it->id) || erasePendingIds_.contains(it->id)) continue;
@@ -1106,7 +1249,7 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         return;
     }
     if (et == "laser") {
-        laserTrail_.append({screenPos, clock_.elapsed()});
+        laserTrail_.append({screenPos, clock_.elapsed(), true});
         if (!trailTimer_.isActive()) trailTimer_.start();
         update();
         return;
@@ -1114,7 +1257,7 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
     if (et == "eraser") {
         eraseInProgress_ = true;
         erasePendingIds_.clear();
-        eraserTrail_.append({screenPos, clock_.elapsed()});
+        eraserTrail_.append({screenPos, clock_.elapsed(), true});
         if (!trailTimer_.isActive()) trailTimer_.start();
         applyEraserAt(worldPos);
         update();
@@ -1345,9 +1488,9 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
 }
 
 void SlateCanvas::handleRelease(const QPointF&) {
-    if (panning_) { panning_ = false; return; }
-    if (resizingImage_) { resizingImage_.reset(); resizeCorner_ = ResizeCorner::None; return; }
-    if (draggingSelection_) { draggingSelection_ = false; return; }
+    if (panning_) { panning_ = false; updateToolCursor(); return; }
+    if (resizingImage_) { resizingImage_.reset(); resizeCorner_ = ResizeCorner::None; updateToolCursor(); return; }
+    if (draggingSelection_) { draggingSelection_ = false; updateToolCursor(); return; }
     if (marqueeActive_) {
         marqueeActive_ = false;
         const QRectF sr = QRectF(marqueeStart_, marqueeEnd_).normalized();
@@ -1405,12 +1548,14 @@ void SlateCanvas::tabletEvent(QTabletEvent* event) {
     const QString nextTemp = middleHeld ? "pan" : (eraserTip ? "eraser" : "");
     if (nextTemp != tempTool_) {
         tempTool_ = nextTemp;
+        updateToolCursor();
         emit temporaryToolChanged(tempTool_);
     }
 
     const QPointF sp = event->position();
     const double pr = std::clamp(event->pressure(), 0.15, 1.0);
     showEraserCursor_ = (effectiveTool() == "eraser");
+    if (showEraserCursor_) hoverWorld_ = screenToWorld(sp);
 
     if (event->type() == QEvent::TabletPress) {
         tabletActive_ = true;
@@ -1469,7 +1614,7 @@ void SlateCanvas::wheelEvent(QWheelEvent* event) {
 void SlateCanvas::keyPressEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
         spaceHeld_ = true;
-        setCursor(Qt::OpenHandCursor);
+        updateToolCursor();
     } else if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
         deleteSelected();
     } else {
@@ -1480,10 +1625,15 @@ void SlateCanvas::keyPressEvent(QKeyEvent* event) {
 void SlateCanvas::keyReleaseEvent(QKeyEvent* event) {
     if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
         spaceHeld_ = false;
-        unsetCursor();
+        updateToolCursor();
     } else {
         QWidget::keyReleaseEvent(event);
     }
+}
+
+void SlateCanvas::enterEvent(QEnterEvent* event) {
+    updateToolCursor();
+    QWidget::enterEvent(event);
 }
 
 void SlateCanvas::dragEnterEvent(QDragEnterEvent* event) {

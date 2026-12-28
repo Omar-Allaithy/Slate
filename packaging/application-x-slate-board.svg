@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Folded-corner document silhouette -->
+  <path d="M26 10 H80 L106 36 V110 C106 115.5 101.5 120 96 120 H26 C20.5 120 16 115.5 16 110 V20 C16 14.5 20.5 10 26 10 Z"
+        fill="#18181B" stroke="#3F3F46" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- Top-right dog-ear fold -->
+  <path d="M80 10 V30 C80 33.3 82.7 36 86 36 H106 Z"
+        fill="#27272A" stroke="#3F3F46" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- Slate signature stroke curve + blue tip dot -->
+  <path d="M36 74 C48 44, 62 84, 86 44"
+        fill="none" stroke="#F4F4F5" stroke-width="7.5" stroke-linecap="round"/>
+  <circle cx="86" cy="44" r="5" fill="#3B82F6"/>
+  <!-- Subtle bottom accent bar + SLATE label -->
+  <rect x="28" y="94" width="66" height="16" rx="4" fill="#3B82F6"/>
+  <text x="61" y="105.5" font-family="sans-serif" font-size="10.5" font-weight="700"
+        letter-spacing="1.2" text-anchor="middle" fill="#FFFFFF">SLATE</text>
+</svg>

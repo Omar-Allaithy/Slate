@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(Slate VERSION 0.3.5 LANGUAGES CXX)
+project(Slate VERSION 0.3.6 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,4 +37,5 @@ target_link_libraries(slate PRIVATE
 install(TARGETS slate RUNTIME DESTINATION bin)
 install(FILES packaging/slate-whiteboard.desktop DESTINATION share/applications)
 install(FILES packaging/slate-whiteboard.svg DESTINATION share/icons/hicolor/scalable/apps)
+install(FILES packaging/application-x-slate-board.svg DESTINATION share/icons/hicolor/scalable/mimetypes)
 install(FILES packaging/slate-whiteboard.xml DESTINATION share/mime/packages)

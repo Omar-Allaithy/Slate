@@ -3,6 +3,18 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.6] - 2026-12-28
+
+### Added
+- **Custom `.slate` project file icon:** Added folded charcoal document icon (`application-x-slate-board.svg`) with white stroke curve, blue dot, and `SLATE` badge for file managers and desktop.
+- **Overhauled 4-tab Settings (`840×620`):** Added **Drawing & Tools** tab with Default Pen Width, Default Highlighter Width, Default Eraser Size, Laser Fade Time (`250–1500 ms`), Pressure Sensitivity, Smooth Ink (quadratic Bézier), Eraser Fade Preview (or instant delete), and Auto-select inserted image toggles. Added **Pen Cursor** selector (`Plus / Crosshair`, `Minimal Dot`, `Ink Ring`, `System Arrow`), Show scrollbar toggle, and Prompt to save toggle.
+
+### Fixed
+- **Smooth eraser fade preview:** Rendered fading strokes as a single unified `QPainterPath` so overlapping segments never produce dotted/beaded double-blending.
+- **Laser & eraser trail split:** Separate strokes now break cleanly instead of drawing a bridging line to the previous fading trail.
+- **Cursor persistence:** Added `enterEvent()` and `updateToolCursor()` across tool transitions so your chosen cursor never reverts to arrow or stays stuck on blank.
+- **Undo after Remove PDF:** Undo/Redo snapshots now include `lockedIds` and `pageOffsets`, restoring locked PDF state and scrollbar cleanly.
+
 ## [0.3.5] - 2026-12-28
 
 ### Added

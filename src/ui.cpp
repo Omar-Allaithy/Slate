@@ -180,6 +180,7 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
 
     applyTheme(false);
     canvas->resetView();
+    canvas->updateToolCursor();
     relayout();
 }
 
@@ -188,7 +189,18 @@ void SlateMainWindow::loadPrefs() {
     prefs["theme"] = qs.value("theme", "dark");
     prefs["accent_color"] = qs.value("accent_color", "#3B82F6");
     prefs["toolbar_pos"] = qs.value("toolbar_pos", "top");
+    prefs["cursor_style"] = qs.value("cursor_style", "crosshair");
     prefs["show_zoom"] = qs.value("show_zoom", true);
+    prefs["show_scrollbar"] = qs.value("show_scrollbar", true);
+    prefs["prompt_save_on_close"] = qs.value("prompt_save_on_close", true);
+    prefs["default_pen_width"] = qs.value("default_pen_width", 4);
+    prefs["default_highlighter_width"] = qs.value("default_highlighter_width", 36);
+    prefs["default_eraser_radius"] = qs.value("default_eraser_radius", 24);
+    prefs["laser_fade_ms"] = qs.value("laser_fade_ms", 650);
+    prefs["pressure_sensitivity"] = qs.value("pressure_sensitivity", true);
+    prefs["smooth_ink"] = qs.value("smooth_ink", true);
+    prefs["eraser_fade_preview"] = qs.value("eraser_fade_preview", true);
+    prefs["auto_select_image"] = qs.value("auto_select_image", true);
     prefs["default_mode"] = qs.value("default_mode", "board");
     prefs["default_layout"] = qs.value("default_layout", "infinite");
     prefs["default_page_size"] = qs.value("default_page_size", "A4");
@@ -228,6 +240,16 @@ void SlateMainWindow::applyDocDefaultsToCanvas() {
     canvas->showPageBorders = prefs.value("show_page_borders", true).toBool();
     canvas->highlighterColor = prefs.value("default_highlighter_color", "#FDE047").toString();
     canvas->strokeColor = prefs.value("default_pen_color", theme.isDark ? "#F8FAFC" : "#0F172A").toString();
+    canvas->strokeWidth = prefs.value("default_pen_width", 4).toDouble();
+    canvas->highlighterWidth = prefs.value("default_highlighter_width", 36).toDouble();
+    canvas->eraserRadius = prefs.value("default_eraser_radius", 24).toDouble();
+    canvas->laserFadeMs = prefs.value("laser_fade_ms", 650).toInt();
+    canvas->pressureSensitivity = prefs.value("pressure_sensitivity", true).toBool();
+    canvas->smoothInk = prefs.value("smooth_ink", true).toBool();
+    canvas->eraserFadePreview = prefs.value("eraser_fade_preview", true).toBool();
+    canvas->autoSelectImage = prefs.value("auto_select_image", true).toBool();
+    canvas->cursorStyle = prefs.value("cursor_style", "crosshair").toString();
+    canvas->updateToolCursor();
 }
 
 void SlateMainWindow::applyTheme(bool updateCanvasBg) {
@@ -238,6 +260,13 @@ void SlateMainWindow::applyTheme(bool updateCanvasBg) {
         if (card) card->setTheme(theme);
     }
     canvas->setTheme(theme, updateCanvasBg);
+    canvas->cursorStyle = prefs.value("cursor_style", "crosshair").toString();
+    canvas->laserFadeMs = prefs.value("laser_fade_ms", 650).toInt();
+    canvas->pressureSensitivity = prefs.value("pressure_sensitivity", true).toBool();
+    canvas->smoothInk = prefs.value("smooth_ink", true).toBool();
+    canvas->eraserFadePreview = prefs.value("eraser_fade_preview", true).toBool();
+    canvas->autoSelectImage = prefs.value("auto_select_image", true).toBool();
+    canvas->updateToolCursor();
 
     const QString fg = theme.text.name();
     const QString hov = theme.hoverBg.name(QColor::HexArgb);
@@ -467,6 +496,7 @@ void SlateMainWindow::populateDrawer() {
             connect(b, &QToolButton::clicked, this, [this, isHl, hex]() {
                 if (isHl) canvas->highlighterColor = hex;
                 else canvas->strokeColor = hex;
+                canvas->updateToolCursor();
                 QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
             });
             lay->addWidget(b);
@@ -517,6 +547,7 @@ void SlateMainWindow::populateDrawer() {
             b->setText("●");
             connect(b, &QToolButton::clicked, this, [this, sz]() {
                 canvas->strokeWidth = sz;
+                canvas->updateToolCursor();
                 QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
             });
             lay->addWidget(b);
@@ -626,6 +657,7 @@ void SlateMainWindow::selectTool(const QString& key, bool openDrawerIfSame) {
     const bool wasOpen = drawerOpen_;
     canvas->tool = key;
     tempToolHighlight_.clear();
+    canvas->updateToolCursor();
     syncToolButtons();
     if (wasOpen) {
         if (key == "select" || key == "pan" || key == "laser" || key == "note" || key == "text") {
@@ -994,8 +1026,9 @@ void SlateMainWindow::showMenu() {
 }
 
 void SlateMainWindow::syncScrollBar() {
+    const bool showPref = prefs.value("show_scrollbar", true).toBool();
     const bool paged = canvas->isPagedMode() || (canvas->hasPdf() && !canvas->pageOffsets.isEmpty());
-    vScroll_->setVisible(paged && !zenMode_);
+    vScroll_->setVisible(showPref && paged && !zenMode_);
     if (!paged) return;
     double totalH = 1000.0;
     if (canvas->hasPdf() && !canvas->pageOffsets.isEmpty()) totalH = canvas->pageOffsets.last() + 600.0;
@@ -1052,7 +1085,7 @@ void SlateMainWindow::markDirty(bool dirty) {
 }
 
 bool SlateMainWindow::maybeSaveChanges() {
-    if (!isDirty_) return true;
+    if (!isDirty_ || !prefs.value("prompt_save_on_close", true).toBool()) return true;
     const auto res = QMessageBox::question(
         this,
         "Unsaved Changes",

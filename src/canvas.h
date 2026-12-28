@@ -21,6 +21,7 @@ namespace slate {
 struct TrailPoint {
     QPointF pos;
     qint64 timeMs = 0;
+    bool breakBefore = false;
 };
 
 class SlateCanvas : public QWidget {
@@ -38,6 +39,7 @@ public:
     QRectF visibleWorldRect() const;
     void setZoom(double newZoom, const QPointF* anchorScreen = nullptr);
     void resetView();
+    void updateToolCursor();
 
     // Document & layout
     bool isPagedMode() const { return layoutMode == "continuous" || layoutMode == "fixed"; }
@@ -96,6 +98,7 @@ public:
 
     // Independent tool state
     QString tool = "pen";
+    QString cursorStyle = "crosshair";  // crosshair | dot | ring | system
     QString strokeColor = "#F8FAFC";
     QString fillColor;
     double strokeWidth = 3.5;
@@ -105,6 +108,11 @@ public:
     double highlighterWidth = 36.0;
     double highlighterOpacity = 0.36;
     double eraserRadius = 24.0;
+    bool pressureSensitivity = true;
+    bool smoothInk = true;
+    int laserFadeMs = 650;
+    bool eraserFadePreview = true;
+    bool autoSelectImage = true;
     int noteColorIdx = 0;
     int textSize = 22;
     bool textBold = false;
@@ -130,6 +138,7 @@ protected:
     void wheelEvent(QWheelEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
+    void enterEvent(QEnterEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
 
@@ -159,12 +168,19 @@ private:
     void handleRelease(const QPointF& screenPos);
     void startInlineEdit(const std::shared_ptr<BoardItem>& item);
 
-    QVector<std::shared_ptr<BoardItem>> cloneItems() const;
+    struct UndoSnapshot {
+        QVector<std::shared_ptr<BoardItem>> items;
+        QSet<QString> lockedIds;
+        QVector<double> pageOffsets;
+    };
+
+    UndoSnapshot makeSnapshot() const;
+    void applySnapshot(const UndoSnapshot& snap);
     void renderSceneForPdf(QPainter& p, const QRectF& worldRect, bool drawBackground) const;
 
     ThemePalette theme_;
-    QVector<QVector<std::shared_ptr<BoardItem>>> undoStack_;
-    QVector<QVector<std::shared_ptr<BoardItem>>> redoStack_;
+    QVector<UndoSnapshot> undoStack_;
+    QVector<UndoSnapshot> redoStack_;
 
     std::shared_ptr<BoardItem> activeStroke_;
     std::shared_ptr<BoardItem> activeShape_;

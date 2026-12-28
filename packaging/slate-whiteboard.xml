@@ -4,6 +4,6 @@
     <comment>Slate Whiteboard Project</comment>
     <sub-class-of type="application/gzip"/>
     <glob pattern="*.slate"/>
-    <icon name="slate-whiteboard"/>
+    <icon name="application-x-slate-board"/>
   </mime-type>
 </mime-info>
