@@ -3,6 +3,17 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.2] - 2026-12-28
+
+### Fixed
+- **PDF dark-mode rendering:** Backed `Qt6Pdf` rendered pages with solid `#FFFFFF` paper (and painted white under locked PDF pages) so pages are never dark/translucent in dark mode.
+- **Exact PDF mode export:** Exporting in PDF Annotate mode now outputs only the exact PDF pages and user annotations (no canvas background fill or pattern).
+- **Stylus middle-click pan:** Fixed `tabletEvent()` hardcoding `Qt::LeftButton`; middle-click barrel button now pans the canvas cleanly and highlights Pan.
+- **Glowing Laser Pointer:** Replaced plain red line with multi-layer tapered halo, bright crimson glow, hot white core, and glowing tip dot.
+- **Paged-mode gap clipping:** In Fixed and Continuous modes, ink/shapes are clipped strictly to page sheets and dragging across inter-page gaps cleanly splits the stroke instead of writing in dead space.
+- **Preset swatch circles:** Fixed broken/liney `2.5px` borders by using crisp integer `2px` borders and theme-aware unselected rings.
+- **Light mode UI:** Applied uniform theme-aware styling across all floating pills, drawer, Document & Background popover, combo boxes, sliders, and icon colors.
+
 ## [0.3.1] - 2026-12-28
 
 ### Fixed

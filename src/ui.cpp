@@ -212,17 +212,56 @@ void SlateMainWindow::applyTheme(bool updateCanvasBg) {
 
     const QString fg = theme.text.name();
     const QString hov = theme.hoverBg.name(QColor::HexArgb);
+    const QString acc = theme.accent.name();
+    const QString trackBg = theme.isDark ? "rgba(255,255,255,44)" : "rgba(15,23,42,38)";
     const QString qss = QString(
         "QLabel { color: %1; background: transparent; }"
         "QToolButton { background: transparent; border: none; border-radius: 9px; padding: 5px; color: %1; }"
         "QToolButton:hover { background: %2; }"
-    ).arg(fg, hov);
-    if (leftPill_->styleSheet() != qss) leftPill_->setStyleSheet(qss);
-    if (rightPill_->styleSheet() != qss) rightPill_->setStyleSheet(qss);
-    if (zoomPill_->styleSheet() != qss) zoomPill_->setStyleSheet(qss);
+        "QSlider::groove:horizontal { height: 5px; background: %3; border-radius: 2px; }"
+        "QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; background: %4; }"
+        "QSlider::sub-page:horizontal { background: %4; border-radius: 2px; }"
+    ).arg(fg, hov, trackBg, acc);
+    for (auto* card : {leftPill_, rightPill_, zoomPill_, drawer_, imageBar_}) {
+        if (card && card->styleSheet() != qss) card->setStyleSheet(qss);
+    }
+    if (bgPopover_) {
+        const QString popBg = theme.isDark ? "#222530" : "#F8FAFC";
+        const QString popBorder = theme.isDark ? "rgba(255,255,255,34)" : "rgba(15,23,42,32)";
+        const QString popQss = QString(
+            "QLabel { color: %1; background: transparent; }"
+            "QCheckBox { color: %1; background: transparent; spacing: 7px; }"
+            "QComboBox { background: %2; color: %1; border: 1px solid %3; border-radius: 7px; padding: 5px 10px; }"
+            "QComboBox::drop-down { border: none; width: 20px; }"
+            "QComboBox QAbstractItemView { background: %2; color: %1; border: 1px solid %3; selection-background-color: %4; selection-color: #FFFFFF; }"
+            "QSlider::groove:horizontal { height: 5px; background: %5; border-radius: 2px; }"
+            "QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; background: %4; }"
+            "QSlider::sub-page:horizontal { background: %4; border-radius: 2px; }"
+        ).arg(fg, popBg, popBorder, acc, trackBg);
+        if (bgPopover_->styleSheet() != popQss) bgPopover_->setStyleSheet(popQss);
+    }
 
     if (themeBtn_) themeBtn_->setIcon(makeIcon(theme.isDark ? "sun" : "moon", theme.text, 19));
     if (bgBtn_) bgBtn_->setIcon(makeIcon("grid", theme.text, 19));
+    if (auto* menuBtn = leftPill_->findChild<QToolButton*>()) {
+        menuBtn->setIcon(makeIcon("menu", theme.text, 19));
+    }
+    const auto rBtns = rightPill_->findChildren<QToolButton*>();
+    if (rBtns.size() >= 4) {
+        rBtns[2]->setIcon(makeIcon("zen", theme.text, 19));
+        rBtns[3]->setIcon(makeIcon("fullscreen", theme.text, 19));
+    }
+    const auto zBtns = zoomPill_->findChildren<QToolButton*>();
+    if (zBtns.size() >= 2) {
+        zBtns[0]->setIcon(makeIcon("minus", theme.text, 16));
+        zBtns[1]->setIcon(makeIcon("plus", theme.text, 16));
+    }
+    const auto iBtns = imageBar_->findChildren<QToolButton*>();
+    if (iBtns.size() >= 3) {
+        iBtns[0]->setIcon(makeIcon("front", theme.text, 18));
+        iBtns[1]->setIcon(makeIcon("back", theme.text, 18));
+        iBtns[2]->setIcon(makeIcon("trash", QColor("#F43F5E"), 18));
+    }
 
     syncToolButtons();
     if (drawerOpen_) populateDrawer();
@@ -389,12 +428,13 @@ void SlateMainWindow::populateDrawer() {
                             : (theme.isDark ? penSwatchesDark() : penSwatchesLight());
         }
         const QString current = isHl ? canvas->highlighterColor : canvas->strokeColor;
+        const QString ringOff = theme.isDark ? "rgba(255,255,255,80)" : "rgba(15,23,42,75)";
         for (const auto& hex : swatches) {
             auto* b = new QToolButton(drawer_);
             b->setFixedSize(24, 24);
             const bool sel = current.compare(hex, Qt::CaseInsensitive) == 0;
-            b->setStyleSheet(QString("background: %1; border-radius: 12px; border: %2px solid %3;")
-                                 .arg(hex, sel ? "2.5" : "1", sel ? theme.accent.name() : "rgba(255,255,255,60)"));
+            b->setStyleSheet(QString("QToolButton { background: %1; border-radius: 12px; border: %2px solid %3; padding: 0; }")
+                                 .arg(hex, sel ? "2" : "1", sel ? theme.accent.name() : ringOff));
             connect(b, &QToolButton::clicked, this, [this, isHl, hex]() {
                 if (isHl) canvas->highlighterColor = hex;
                 else canvas->strokeColor = hex;
@@ -637,7 +677,6 @@ void SlateMainWindow::rebuildBgPopoverContent() {
     if (canvas->layoutMode != "infinite" && canvas->mode == "board") {
         auto* pfRow = new QHBoxLayout();
         auto* sizeCombo = new QComboBox(bgPopover_);
-        sizeCombo->setStyleSheet(QString("background: %1; color: %2; border: none; border-radius: 7px; padding: 5px 8px;").arg(chipBg, fg));
         int si = 0;
         for (int i = 0; i < pageSizes().size(); ++i) {
             sizeCombo->addItem(pageSizes()[i].label, pageSizes()[i].key);
@@ -659,7 +698,6 @@ void SlateMainWindow::rebuildBgPopoverContent() {
 
         auto* borderChk = new QCheckBox("Show page borders", bgPopover_);
         borderChk->setChecked(canvas->showPageBorders);
-        borderChk->setStyleSheet(QString("color: %1; font-size: 12px;").arg(fg));
         connect(borderChk, &QCheckBox::toggled, this, [this](bool on) {
             canvas->showPageBorders = on;
             canvas->update();
@@ -683,13 +721,15 @@ void SlateMainWindow::rebuildBgPopoverContent() {
     colLbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(muted));
     lay->addWidget(colLbl);
     auto* colRow = new QHBoxLayout();
+    colRow->setSpacing(7);
     const auto& presets = theme.isDark ? bgPresetsDark() : bgPresetsLight();
+    const QString ringOff = theme.isDark ? "rgba(255,255,255,80)" : "rgba(15,23,42,75)";
     for (const auto& cp : presets) {
         auto* b = new QToolButton(bgPopover_);
         b->setFixedSize(24, 24);
         const bool sel = canvas->bgColor.name().compare(cp.second, Qt::CaseInsensitive) == 0;
-        b->setStyleSheet(QString("background: %1; border-radius: 12px; border: %2px solid %3;")
-                             .arg(cp.second, sel ? "2.5" : "1", sel ? acc : "rgba(128,128,128,90)"));
+        b->setStyleSheet(QString("QToolButton { background: %1; border-radius: 12px; border: %2px solid %3; padding: 0; }")
+                             .arg(cp.second, sel ? "2" : "1", sel ? acc : ringOff));
         connect(b, &QToolButton::clicked, this, [this, hex = cp.second]() {
             canvas->bgColor = QColor(hex);
             rebuildBgPopoverContent();

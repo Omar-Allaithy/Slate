@@ -375,10 +375,16 @@ bool SlateCanvas::importPdfNative(const QString& path, QString* errOut) {
         const int pxH = std::max(100, static_cast<int>(ptSize.height() * scale));
 
         const QImage rendered = doc.render(i, QSize(pxW, pxH));
+        QImage whitePage(pxW, pxH, QImage::Format_RGB32);
+        whitePage.fill(Qt::white);
+        {
+            QPainter wp(&whitePage);
+            wp.drawImage(0, 0, rendered);
+        }
         QByteArray jpgBytes;
         QBuffer buf(&jpgBytes);
         buf.open(QIODevice::WriteOnly);
-        rendered.save(&buf, "JPEG", 90);
+        whitePage.save(&buf, "JPEG", 92);
 
         auto item = std::make_shared<BoardItem>();
         item->kind = BoardItem::Kind::Image;
@@ -388,7 +394,7 @@ bool SlateCanvas::importPdfNative(const QString& path, QString* errOut) {
         item->h = pxH;
         item->opacity = 1.0;
         item->imageBytes = jpgBytes;
-        item->cachedImage = rendered;
+        item->cachedImage = whitePage;
 
         items.append(item);
         lockedIds.insert(item->id);
@@ -464,6 +470,7 @@ bool SlateCanvas::exportPdf(const QString& path, QString* errOut) {
         return false;
     }
 
+    const bool drawBg = (mode != "pdf");
     for (int i = 0; i < pages.size(); ++i) {
         if (i > 0) {
             const auto sz = pages[i].size();
@@ -479,7 +486,8 @@ bool SlateCanvas::exportPdf(const QString& path, QString* errOut) {
         p.translate(devRect.left(), devRect.top());
         p.scale(sx, sy);
         p.translate(-pr.left(), -pr.top());
-        renderSceneForPdf(p, pr, true);
+        if (!drawBg) p.fillRect(pr, Qt::white);
+        renderSceneForPdf(p, pr, drawBg);
         p.restore();
     }
     p.end();
@@ -739,6 +747,11 @@ void SlateCanvas::paintItem(QPainter& p, const BoardItem& it, bool isPreview) co
                 p.setPen(Qt::NoPen);
                 p.setBrush(Qt::NoBrush);
                 p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+                if (lockedIds.contains(it.id)) {
+                    // Always back locked PDF pages with solid white paper in dark & light themes
+                    p.setOpacity(1.0);
+                    p.fillRect(QRectF(it.x, it.y, it.w, it.h), Qt::white);
+                }
                 p.setOpacity(std::clamp(it.opacity * alphaMul, 0.0, 1.0));
                 p.drawImage(QRectF(it.x, it.y, it.w, it.h), img);
                 p.restore();
@@ -750,40 +763,69 @@ void SlateCanvas::paintItem(QPainter& p, const BoardItem& it, bool isPreview) co
 
 void SlateCanvas::paintTaperedTrail(QPainter& p, const QVector<TrailPoint>& trail, const QColor& baseColor,
                                     double maxWidth, qint64 lifeMs, bool glow) const {
-    if (trail.size() < 2) return;
+    if (trail.isEmpty()) return;
     const qint64 now = clock_.elapsed();
-    QVector<QPointF> leftSide, rightSide;
-    leftSide.reserve(trail.size());
-    rightSide.reserve(trail.size());
 
-    for (int i = 0; i < trail.size(); ++i) {
-        const double age = std::clamp(1.0 - static_cast<double>(now - trail[i].timeMs) / lifeMs, 0.0, 1.0);
-        const double halfW = maxWidth * 0.5 * age;
-        QPointF tan;
-        if (i == 0) tan = trail[1].pos - trail[0].pos;
-        else if (i == trail.size() - 1) tan = trail[i].pos - trail[i - 1].pos;
-        else tan = trail[i + 1].pos - trail[i - 1].pos;
-        const double len = std::hypot(tan.x(), tan.y());
-        const QPointF n = len > 1e-4 ? QPointF(-tan.y() / len, tan.x() / len) : QPointF(0, 0);
-        leftSide.append(trail[i].pos + n * halfW);
-        rightSide.append(trail[i].pos - n * halfW);
-    }
-
-    QPolygonF ribbon;
-    for (const auto& pt : leftSide) ribbon.append(pt);
-    for (int i = rightSide.size() - 1; i >= 0; --i) ribbon.append(rightSide[i]);
+    auto buildRibbon = [&](double widthScale) {
+        QVector<QPointF> leftSide, rightSide;
+        leftSide.reserve(trail.size());
+        rightSide.reserve(trail.size());
+        for (int i = 0; i < trail.size(); ++i) {
+            const double age = std::clamp(1.0 - static_cast<double>(now - trail[i].timeMs) / lifeMs, 0.0, 1.0);
+            const double halfW = maxWidth * widthScale * 0.5 * age * age;
+            QPointF tan;
+            if (trail.size() == 1) tan = QPointF(1, 0);
+            else if (i == 0) tan = trail[1].pos - trail[0].pos;
+            else if (i == trail.size() - 1) tan = trail[i].pos - trail[i - 1].pos;
+            else tan = trail[i + 1].pos - trail[i - 1].pos;
+            const double len = std::hypot(tan.x(), tan.y());
+            const QPointF n = len > 1e-4 ? QPointF(-tan.y() / len, tan.x() / len) : QPointF(0, 0);
+            leftSide.append(trail[i].pos + n * halfW);
+            rightSide.append(trail[i].pos - n * halfW);
+        }
+        QPolygonF ribbon;
+        for (const auto& pt : leftSide) ribbon.append(pt);
+        for (int i = rightSide.size() - 1; i >= 0; --i) ribbon.append(rightSide[i]);
+        return ribbon;
+    };
 
     p.save();
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setPen(Qt::NoPen);
+
     if (glow) {
-        QColor g = baseColor;
-        g.setAlpha(90);
-        p.setBrush(g);
-        p.drawPolygon(ribbon);
+        // Real laser pointer: soft wide halo + bright crimson mid + hot white core + glowing tip dot
+        if (trail.size() >= 2) {
+            QColor outer(244, 63, 94, 52);
+            p.setBrush(outer);
+            p.drawPolygon(buildRibbon(2.4));
+
+            QColor mid(255, 45, 85, 165);
+            p.setBrush(mid);
+            p.drawPolygon(buildRibbon(1.2));
+
+            QColor core(255, 241, 242, 245);
+            p.setBrush(core);
+            p.drawPolygon(buildRibbon(0.42));
+        }
+
+        const QPointF tip = trail.last().pos;
+        const double tipAge = std::clamp(1.0 - static_cast<double>(now - trail.last().timeMs) / lifeMs, 0.0, 1.0);
+        if (tipAge > 0.05) {
+            QColor halo(244, 63, 94, static_cast<int>(80 * tipAge));
+            p.setBrush(halo);
+            p.drawEllipse(tip, 15.0 * tipAge, 15.0 * tipAge);
+            QColor ring(255, 45, 85, static_cast<int>(220 * tipAge));
+            p.setBrush(ring);
+            p.drawEllipse(tip, 7.2 * tipAge, 7.2 * tipAge);
+            QColor hot(255, 255, 255, static_cast<int>(255 * tipAge));
+            p.setBrush(hot);
+            p.drawEllipse(tip, 3.4 * tipAge, 3.4 * tipAge);
+        }
+    } else if (trail.size() >= 2) {
+        p.setBrush(baseColor);
+        p.drawPolygon(buildRibbon(1.0));
     }
-    p.setBrush(baseColor);
-    p.drawPolygon(ribbon);
     p.restore();
 }
 
@@ -824,7 +866,9 @@ void SlateCanvas::paintEvent(QPaintEvent*) {
         p.save();
         p.translate(offset);
         p.scale(zoom, zoom);
-        for (const auto& pr : getPageRects()) {
+        const auto pageRects = getPageRects();
+        QPainterPath pageClip;
+        for (const auto& pr : pageRects) {
             if (!pr.intersects(viewW.adjusted(-100, -100, 100, 100))) continue;
             p.setPen(Qt::NoPen);
             p.setBrush(QColor(0, 0, 0, theme_.isDark ? 90 : 34));
@@ -836,7 +880,10 @@ void SlateCanvas::paintEvent(QPaintEvent*) {
                 p.setBrush(Qt::NoBrush);
                 p.drawRect(pr);
             }
+            pageClip.addRect(pr);
         }
+        // Clip all ink/shapes/notes to page sheets so nothing bleeds into inter-page gaps
+        if (!pageClip.isEmpty()) p.setClipPath(pageClip);
     } else {
         p.fillRect(rect(), mode == "pdf" ? (theme_.isDark ? QColor(11, 13, 18) : QColor(226, 232, 240)) : bgColor);
         p.save();
@@ -1005,6 +1052,13 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         return;
     }
     if (et == "pen" || et == "highlighter" || et == "rainbow") {
+        if (isPagedMode()) {
+            bool insidePage = false;
+            for (const auto& pr : getPageRects()) {
+                if (pr.contains(worldPos)) { insidePage = true; break; }
+            }
+            if (!insidePage) return;
+        }
         activeStroke_ = std::make_shared<BoardItem>();
         activeStroke_->kind = BoardItem::Kind::Stroke;
         activeStroke_->penType = et;
@@ -1169,6 +1223,24 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
         return;
     }
     if (activeStroke_) {
+        if (isPagedMode()) {
+            bool insidePage = false;
+            for (const auto& pr : getPageRects()) {
+                if (pr.contains(worldPos)) { insidePage = true; break; }
+            }
+            if (!insidePage) {
+                // Split stroke cleanly at inter-page gap instead of bridging across dead space
+                if (activeStroke_->points.size() >= 2) {
+                    pushUndo();
+                    items.append(activeStroke_);
+                    emit boardModified();
+                }
+                activeStroke_.reset();
+                maybeExpandContinuousPages(worldPos.y());
+                update();
+                return;
+            }
+        }
         activeStroke_->points.append({worldPos.x(), worldPos.y(), pressure});
         maybeExpandContinuousPages(worldPos.y());
         update();
@@ -1257,9 +1329,11 @@ void SlateCanvas::startInlineEdit(const std::shared_ptr<BoardItem>& item) {
 }
 
 void SlateCanvas::tabletEvent(QTabletEvent* event) {
-    const bool eraserTip = (event->pointerType() == QPointingDevice::PointerType::Eraser) ||
-                           event->buttons().testFlag(Qt::RightButton);
-    const QString nextTemp = eraserTip ? "eraser" : "";
+    const Qt::MouseButtons btns = event->buttons();
+    const bool middleHeld = btns.testFlag(Qt::MiddleButton);
+    const bool eraserTip = !middleHeld && ((event->pointerType() == QPointingDevice::PointerType::Eraser) ||
+                                           btns.testFlag(Qt::RightButton));
+    const QString nextTemp = middleHeld ? "pan" : (eraserTip ? "eraser" : "");
     if (nextTemp != tempTool_) {
         tempTool_ = nextTemp;
         emit temporaryToolChanged(tempTool_);
@@ -1271,10 +1345,10 @@ void SlateCanvas::tabletEvent(QTabletEvent* event) {
 
     if (event->type() == QEvent::TabletPress) {
         tabletActive_ = true;
-        handlePress(sp, Qt::LeftButton, event->modifiers(), pr, eraserTip);
+        handlePress(sp, middleHeld ? Qt::MiddleButton : Qt::LeftButton, event->modifiers(), pr, eraserTip);
         event->accept();
     } else if (event->type() == QEvent::TabletMove) {
-        handleMove(sp, event->buttons(), event->modifiers(), pr, eraserTip);
+        handleMove(sp, btns, event->modifiers(), pr, eraserTip);
         event->accept();
     } else if (event->type() == QEvent::TabletRelease) {
         tabletActive_ = false;
