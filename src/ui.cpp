@@ -658,6 +658,7 @@ void SlateMainWindow::selectTool(const QString& key, bool openDrawerIfSame) {
     canvas->tool = key;
     tempToolHighlight_.clear();
     canvas->updateToolCursor();
+    canvas->markCursorDirty();
     syncToolButtons();
     if (wasOpen) {
         if (key == "select" || key == "pan" || key == "laser" || key == "note" || key == "text") {
@@ -1176,6 +1177,9 @@ void SlateMainWindow::actionImportPdf() {
 void SlateMainWindow::actionInsertImage() {
     const QString path = QFileDialog::getOpenFileName(this, "Insert Image", "", "Images (*.png *.jpg *.jpeg *.webp *.bmp)");
     if (!path.isEmpty()) canvas->insertImageFile(path);
+    canvas->setFocus();
+    canvas->updateToolCursor();
+    canvas->markCursorDirty();
 }
 
 void SlateMainWindow::actionExportPdf() {

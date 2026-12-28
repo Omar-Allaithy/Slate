@@ -90,6 +90,7 @@ QRectF SlateCanvas::visibleWorldRect() const {
 }
 
 void SlateCanvas::updateToolCursor() {
+    cursorDirty_ = false;
     const QString et = effectiveTool();
     if (et == "eraser") {
         setCursor(Qt::BlankCursor);
@@ -1550,6 +1551,8 @@ void SlateCanvas::tabletEvent(QTabletEvent* event) {
         tempTool_ = nextTemp;
         updateToolCursor();
         emit temporaryToolChanged(tempTool_);
+    } else if (cursorDirty_) {
+        updateToolCursor();
     }
 
     const QPointF sp = event->position();
@@ -1580,6 +1583,7 @@ void SlateCanvas::mousePressEvent(QMouseEvent* event) {
 
 void SlateCanvas::mouseMoveEvent(QMouseEvent* event) {
     if (tabletActive_) return;
+    if (cursorDirty_) updateToolCursor();
     showEraserCursor_ = (effectiveTool() == "eraser");
     handleMove(event->position(), event->buttons(), event->modifiers(), 0.7, false);
 }
@@ -1634,6 +1638,11 @@ void SlateCanvas::keyReleaseEvent(QKeyEvent* event) {
 void SlateCanvas::enterEvent(QEnterEvent* event) {
     updateToolCursor();
     QWidget::enterEvent(event);
+}
+
+void SlateCanvas::focusInEvent(QFocusEvent* event) {
+    updateToolCursor();
+    QWidget::focusInEvent(event);
 }
 
 void SlateCanvas::dragEnterEvent(QDragEnterEvent* event) {

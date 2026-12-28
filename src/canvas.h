@@ -40,6 +40,7 @@ public:
     void setZoom(double newZoom, const QPointF* anchorScreen = nullptr);
     void resetView();
     void updateToolCursor();
+    void markCursorDirty() { cursorDirty_ = true; }
 
     // Document & layout
     bool isPagedMode() const { return layoutMode == "continuous" || layoutMode == "fixed"; }
@@ -139,6 +140,7 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
     void enterEvent(QEnterEvent* event) override;
+    void focusInEvent(QFocusEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
 
@@ -206,6 +208,7 @@ private:
 
     QString tempTool_;
     bool tabletActive_ = false;
+    bool cursorDirty_ = true;
     QPointF hoverWorld_;
     bool showEraserCursor_ = false;
 
