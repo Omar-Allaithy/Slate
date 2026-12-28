@@ -4,7 +4,7 @@
 
 # Slate
 
-**Native C++20 / Qt6 infinite whiteboard & PDF annotator for Linux, inspired by Microsoft Whiteboard, Excalidraw, and Rnote.**
+**Native C++20 / Qt6 infinite whiteboard and PDF annotator for Linux.**
 
 [![Release](https://img.shields.io/github/v/release/Omar-Allaithy/Slate?style=flat-square&color=3B82F6&label=release)](https://github.com/Omar-Allaithy/Slate/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Linux%20(x86__64)-18181B?style=flat-square)](#download--install)
@@ -21,47 +21,67 @@
 ## Preview
 
 <p align="center">
-  <img src="docs/screenshots/slate-dark.png" alt="Slate Dark Infinite Whiteboard with Pen Drawer" width="100%" />
+  <img src="docs/screenshots/slate-dark.png" alt="Slate Dark Infinite Canvas" width="100%" />
 </p>
-<p align="center"><em>Dark infinite canvas with animated inline tool drawer, shapes, sticky notes, pressure ink, and highlighter.</em></p>
+<p align="center"><em>Dark infinite canvas with animated tool drawer, filled shapes, pressure-sensitive ink, highlighter, and sticky notes.</em></p>
+
+<p align="center">
+  <img src="docs/screenshots/slate-pdf-annotate.png" alt="Slate PDF Annotation and Page Management" width="100%" />
+</p>
+<p align="center"><em>PDF annotation in PDF Only mode with page management (+ Blank, reorder, delete), synced Page HUD, and vector export.</em></p>
 
 <table>
   <tr>
-    <td width="58%" align="center">
+    <td width="56%" align="center">
       <img src="docs/screenshots/slate-light-pages.png" alt="Slate Light Theme Continuous A4 Pages" width="100%" />
-      <br /><em>Light theme — Continuous A4 ruled pages with Document & Background popover</em>
+      <br /><em>Light theme — Continuous A4 ruled pages with 8-handle resize &amp; contextual selection bar</em>
     </td>
-    <td width="42%" align="center">
+    <td width="44%" align="center">
       <img src="docs/screenshots/slate-settings.png" alt="Slate Tabbed Settings Dialog" width="100%" />
-      <br /><em>Tabbed Settings — Document defaults, Appearance, and Tool Palettes</em>
+      <br /><em>4-tab Settings — Document defaults, Drawing &amp; Tools, Appearance, and Tool Palettes</em>
     </td>
   </tr>
 </table>
 
 ---
 
-## Why v0.3.0 (Native C++20 Rewrite)?
-- **Instant startup & silky frames** — compiled C++20 + Qt6 with **spatial viewport culling** (offscreen strokes skipped completely).
-- **Native `Qt6Pdf` import** — renders PDF pages directly in-process with zero external `pdftoppm` subprocess lag.
-- **Tiny native footprint** — ~183 KB Arch package, zero Python interpreter overhead.
-- **Backward-compatible `.slate` v3** — opens boards saved in earlier Slate versions seamlessly.
+## Features
 
----
+### Drawing & Ink
+- **Pen (`P`)**: Pressure-sensitive (`QTabletEvent`) smooth quadratic Bézier strokes with solid, dashed, and dotted styles plus opacity control.
+- **Highlighter (`H`)**: Independent color palette and wide stroke presets (`20–64 px`) with flat caps and translucent rendering.
+- **Rainbow Pen & Laser Pointer (`K`)**: Smooth tapered laser trail with configurable fade duration (`250–1500 ms`).
+- **Eraser (`E`)**:
+  - **Total Mode**: Deletes whole items with optional smooth fade preview.
+  - **Partial Mode**: Slices only the touched portion of strokes cleanly, preserving colors and pressure.
+  - Auto-switches on stylus eraser tip and barrel button.
+- **Draw-and-Hold Shape Snapping**: Pause your stylus or mouse for `380 ms` at the end of a stroke to snap hand-drawn lines, circles/ellipses, squares/rectangles, and triangles into crisp vector shapes.
 
-## Highlights
+### Shapes, Notes, Text & Images
+- **Vector Shapes**: Rectangle (`R`), Ellipse (`O`), Diamond (`D`), Triangle, Line (`L`), and Arrow (`A`), with optional `Shift` aspect/angle lock and **Fill Color** swatches + custom RGBA picker.
+- **Inline Text (`T`) & Sticky Notes (`N`)**: Edit directly on the canvas at any zoom (`Ctrl+Enter` to commit, `Esc` to cancel) with customizable note colors, text sizes, and **Bold** toggle.
+- **Images (`I`)**: Drag-and-drop or insert PNG/JPEG/WebP images with live opacity control (`10–100%`).
 
-- **Rnote-Style Document & Layout Modes**
-  - **Infinite Canvas**, **Continuous Pages** (auto-expands downwards), **Fixed Pages** (`+ Page` / `- Page`), and locked **PDF Annotate Mode**.
-  - Formats: `A4`, `A3`, `A5`, `US Letter`, `US Legal`, `16:9 Slide`, `4:3 Slide` (Portrait & Landscape).
-- **Fluid Drawing & Illustration Tools**
-  - **Pen (`P`)** — pressure-sensitive smooth ink (`QTabletEvent`).
-  - **Highlighter (`H`)** — wide translucent flat-cap strokes with independent palette & sizes (`20–64 px`).
-  - **Rainbow Pen**, **Laser Pointer (`K`)**, and **Excalidraw-Style Eraser (`E`)** with smooth tapered ribbon trails (auto-switches on stylus eraser tip & barrel button).
-  - **Shapes** (`R`, `O`, `D`, Triangle, `L`, `A` with `Shift` snapping), **Sticky Notes (`N`)**, **Text (`T`)**, and **Images (`I`)** with aspect-locked corner resize (`Shift` for free resize) and live **Opacity slider (`10–100%`)**.
-- **Polished Modern UI**
-  - Frosted floating bars, animated inline tool drawer, Document & Background popover, Dark/Light themes, custom Accent Color picker, movable Toolbar (`Top`/`Bottom`), Zen Mode (`Alt+Z`), Fullscreen (`F11`).
-- **Lossless Format & Export**
-  - **`.slate` v3** (gzip-compressed atomic JSON via `zlib`), **Export PDF (`Ctrl+E`)** preserving exact image opacity, **Export PNG**, **Export SVG**.
+### Selection & Manipulation
+- **Marquee & Freeform Lasso (`S` / `V`)**: Requires `>= 80%` item coverage so partial grazes are not accidentally selected.
+- **Multi-Select & Hotkeys**: `Shift+Click` to toggle items, `Ctrl+A` to select all unlocked items, `Esc` to cancel/deselect, and `1–8` for quick palette color switching.
+- **8-Handle Transform**: Drag anywhere inside the selection box to move; use corners to resize proportionally (`Shift` for free aspect) or edge midpoints to stretch freely.
+- **Contextual Selection Bar**: Quick recolor swatches, Duplicate (`Ctrl+D`), Bring to Front, Send to Back, and Delete.
+
+### PDF Annotation & Page Management
+- **Background Loading & Zoom-Adaptive Rendering**: Large PDFs load asynchronously with a cancellable progress pill, and pages render on demand up to `3600 px` wide so zoomed-in text and math stay sharp.
+- **Page Management**: Insert blank pages (`+ Blank`), reorder pages (`↑` / `↓`, moving annotations with their page), or delete individual pages (`Del Page`) from **Document & Background**.
+- **Layout Modes**:
+  - With a PDF loaded: switch between **Infinite** (write freely around pages) and **PDF Only** (focused document view with no side space).
+  - Without a PDF: choose **Infinite**, **Continuous** (auto-expands as you write down), or **Fixed** (`+ Page` / `- Page`) across `A4`, `A3`, `A5`, `US Letter`, `US Legal`, `16:9`, and `4:3` formats.
+- **Synced Page Navigation**: Bottom-left `Page X / N` HUD tracks both arrow navigation, zooming, and right-scrollbar dragging.
+- **True Vector PDF Overlay Export (`Ctrl+E`)**: Preserves original PDF text and vectors via `qpdf` (including reordered, deleted, and inserted blank pages) and layers only your annotations on top.
+
+### Native Engine, Format & UI
+- **Fast C++20 / Qt6 Engine**: Uniform 512 px 2D spatial grid culling and cached item geometry for responsive panning and drawing on large boards.
+- **`.slate` v4 Project Format**: Standard PKZIP archive storing `board.json`, binary images, and the embedded source PDF so projects stay portable and self-contained (backward-compatible with v1–v3 `.slate` files).
+- **Full Exports**: Export full-board or paged **PNG** (up to `8192 px`), full-fidelity **SVG** (all shapes, strokes, multi-line text, and embedded images), and **PDF**.
+- **Customizable Workspace**: Dark and Light themes, custom Accent Color, Top/Bottom toolbar dock, configurable Pen Cursors (`Plus/Crosshair`, `Dot`, `Ring`, `System`), Zen Mode (`Alt+Z`), and Fullscreen (`F11`).
 
 ---
 
@@ -70,18 +90,18 @@
 Grab prebuilt packages from [**Releases**](https://github.com/Omar-Allaithy/Slate/releases/latest).
 
 ### AppImage (Auto-Updatable)
-Download `Slate-0.3.0-x86_64.AppImage` and open it with **[Gear Lever](https://github.com/mijorus/gearlever)** (or any AppImageUpdate client).
+Download `Slate-0.5.2-x86_64.AppImage` and open it with **[Gear Lever](https://github.com/mijorus/gearlever)** (or any AppImageUpdate client).
 Update metadata (`gh-releases-zsync|Omar-Allaithy|Slate|latest|Slate-*-x86_64.AppImage.zsync`) is embedded directly in the AppImage so Gear Lever detects and installs new GitHub releases automatically.
 
 ### Arch Linux / CachyOS (`.pkg.tar.zst`)
 ```bash
-sudo pacman -U slate-whiteboard-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U slate-whiteboard-0.5.2-1-x86_64.pkg.tar.zst
 ```
 
 ### Universal Tarball (`.tar.gz`)
 ```bash
-tar -xzf slate-0.3.0.tar.gz
-cd slate-0.3.0
+tar -xzf slate-0.5.2.tar.gz
+cd slate-0.5.2
 ./install.sh
 slate
 ```
@@ -99,6 +119,7 @@ cmake --build build -j$(nproc)
 - C++20 compiler (`g++` / `clang++`), `cmake`, `ninja`
 - Qt6 (`qt6-base`, `qt6-svg`, `qt6-webengine` for `Qt6Pdf`)
 - `zlib`
+- `qpdf` (for vector PDF overlay export) and optional `ghostscript`
 
 ---
 
@@ -111,6 +132,9 @@ cmake --build build -j$(nproc)
 | `P` / `H` / `K` / `E` | Pen / Highlighter / Laser / Eraser |
 | `R` / `O` / `D` / `L` / `A` | Shapes & Arrows |
 | `N` / `T` / `I` | Sticky Note / Text / Image |
+| `1` – `8` | Quick Palette Color Switch |
+| `Ctrl+A` / `Esc` | Select All / Clear Selection |
+| `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` | Copy / Cut / Paste / Duplicate |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / Redo |
 | `Ctrl+S` / `Ctrl+O` | Save / Open `.slate` |
 | `Ctrl+E` | Export PDF |
