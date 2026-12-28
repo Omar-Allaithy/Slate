@@ -1081,10 +1081,15 @@ void SlateMainWindow::actionNewBoard() {
     markDirty(false);
 }
 
-void SlateMainWindow::actionOpenBoard() {
-    if (!maybeSaveChanges()) return;
-    const QString path = QFileDialog::getOpenFileName(this, "Open Slate Board", "", "Slate Boards (*.slate);;All Files (*)");
-    if (path.isEmpty()) return;
+void SlateMainWindow::openFile(const QString& path) {
+    if (path.isEmpty() || !QFileInfo::exists(path)) return;
+    if (path.endsWith(".pdf", Qt::CaseInsensitive)) {
+        QString err;
+        if (!canvas->importPdfNative(path, &err)) {
+            QMessageBox::warning(this, "PDF Import Failed", err);
+        }
+        return;
+    }
     BoardState state;
     QString err;
     if (!loadSlateFile(path, state, &err)) {
@@ -1094,6 +1099,13 @@ void SlateMainWindow::actionOpenBoard() {
     currentFilePath_ = path;
     canvas->restoreState(state);
     markDirty(false);
+}
+
+void SlateMainWindow::actionOpenBoard() {
+    if (!maybeSaveChanges()) return;
+    const QString path = QFileDialog::getOpenFileName(this, "Open Slate Board", "", "Slate Boards (*.slate);;All Files (*)");
+    if (path.isEmpty()) return;
+    openFile(path);
 }
 
 void SlateMainWindow::actionSaveBoard(bool saveAs) {

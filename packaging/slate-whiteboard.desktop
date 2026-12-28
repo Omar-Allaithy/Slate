@@ -2,9 +2,10 @@
 Type=Application
 Name=Slate
 GenericName=Infinite Whiteboard
-Comment=Modern infinite whiteboard and PDF annotator
+Comment=Modern infinite whiteboard & PDF annotator inspired by Microsoft Whiteboard, Excalidraw, and Rnote
 Exec=slate %f
 Icon=slate-whiteboard
 Categories=Graphics;Office;Education;
+MimeType=application/x-slate-board;
 Terminal=false
 StartupWMClass=slate-whiteboard

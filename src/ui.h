@@ -48,6 +48,7 @@ public:
     void toggleTheme();
     void setZenMode(bool enabled);
     void openSettings();
+    void openFile(const QString& path);
 
 protected:
     void resizeEvent(QResizeEvent* event) override;

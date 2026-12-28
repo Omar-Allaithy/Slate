@@ -17,5 +17,10 @@ int main(int argc, char* argv[]) {
 
     slate::SlateMainWindow win;
     win.show();
+
+    const QStringList args = app.arguments();
+    if (args.size() > 1 && QFileInfo::exists(args[1])) {
+        win.openFile(args[1]);
+    }
     return app.exec();
 }

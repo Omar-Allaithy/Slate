@@ -3,6 +3,13 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.5] - 2026-12-28
+
+### Added
+- **Direct `.slate` project opening:** Double-clicking a `.slate` file in Dolphin/file manager (or running `slate path/to/file.slate`) now opens that project directly in Slate.
+- **Linux MIME type registration:** Added `packaging/slate-whiteboard.xml` (`application/x-slate-board`) and `MimeType=` in `slate-whiteboard.desktop`.
+- **Zero caching:** Every board state lives strictly inside its `.slate` file; closing without saving discards all unsaved edits cleanly.
+
 ## [0.3.4] - 2026-12-28
 
 ### Fixed
