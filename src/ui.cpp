@@ -991,21 +991,40 @@ void SlateMainWindow::rebuildBgPopoverContent() {
     layLbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(muted));
     lay->addWidget(layLbl);
     auto* layRow = new QHBoxLayout();
-    for (const auto& lp : QVector<std::pair<QString, QString>>{{"infinite", "Infinite"}, {"continuous", "Continuous"}, {"fixed", "Fixed"}}) {
-        auto* b = makeChip(lp.second, canvas->layoutMode == lp.first);
-        connect(b, &QPushButton::clicked, this, [this, k = lp.first]() {
-            canvas->layoutMode = k;
-            canvas->resetView();
-            updatePageHud(canvas->currentPageIdx,
-                          canvas->hasPdf() ? static_cast<int>(canvas->pageOffsets.size()) : (canvas->isPagedMode() ? canvas->pageCount : 0));
+    if (canvas->hasPdf()) {
+        const bool isInf = (canvas->layoutMode == "infinite");
+        auto* infBtn = makeChip("Infinite", isInf);
+        connect(infBtn, &QPushButton::clicked, this, [this]() {
+            canvas->layoutMode = "infinite";
+            canvas->update();
             QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
         });
-        layRow->addWidget(b);
+        auto* pdfOnlyBtn = makeChip("PDF Only", !isInf);
+        connect(pdfOnlyBtn, &QPushButton::clicked, this, [this]() {
+            canvas->layoutMode = "pdf_only";
+            canvas->jumpToPage(canvas->currentPageIdx);
+            QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
+        });
+        layRow->addWidget(infBtn);
+        layRow->addWidget(pdfOnlyBtn);
+        lay->addLayout(layRow);
+    } else {
+        for (const auto& lp : QVector<std::pair<QString, QString>>{{"infinite", "Infinite"}, {"continuous", "Continuous"}, {"fixed", "Fixed"}}) {
+            auto* b = makeChip(lp.second, canvas->layoutMode == lp.first);
+            connect(b, &QPushButton::clicked, this, [this, k = lp.first]() {
+                canvas->layoutMode = k;
+                canvas->resetView();
+                updatePageHud(canvas->currentPageIdx,
+                              canvas->isPagedMode() ? canvas->pageCount : 0);
+                QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
+            });
+            layRow->addWidget(b);
+        }
+        lay->addLayout(layRow);
     }
-    lay->addLayout(layRow);
 
-    // Page Format
-    if (canvas->layoutMode != "infinite") {
+    // Page Format (for non-PDF paged boards only)
+    if (!canvas->hasPdf() && canvas->layoutMode != "infinite") {
         auto* pfRow = new QHBoxLayout();
         auto* sizeCombo = new QComboBox(bgPopover_);
         int si = 0;

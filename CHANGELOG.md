@@ -5,8 +5,12 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [0.5.1] - 2026-12-29
 
+### Added
+- **PDF-Only Layout Mode:** When a PDF is loaded, **Document & Background → Layout** shows **Infinite** (with side space) and **PDF Only** (focused PDF sheets with no side space). Non-PDF boards keep **Infinite**, **Continuous**, and **Fixed**.
+
 ### Fixed
-- **Scrollbar & Zoom Page HUD Sync:** Dragging the right vertical scrollbar or zooming now updates `currentPageIdx`, the bottom-left `Page X / N` counter, and the **Document & Background** page indicator in real time.
+- **Scrollbar & Zoom Page HUD Sync:** Dragging the right vertical scrollbar or zooming now updates `currentPageIdx`, the bottom-left `Page X / N` counter, and the **Document & Background** page indicator & `↑` / `↓` buttons in real time.
+- **PDF Jump & Page-Up Viewport Alignment:** Moving a page up or jumping to a page aligns the top of the page cleanly into view.
 
 ## [0.5.0] - 2026-12-29
 

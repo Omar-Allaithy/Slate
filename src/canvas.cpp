@@ -579,15 +579,18 @@ bool SlateCanvas::movePdfPage(int idx, int delta) {
 
 void SlateCanvas::jumpToPage(int idx) {
     if (hasPdf() && !pageOffsets.isEmpty()) {
-        idx = std::clamp(idx, 0, static_cast<int>(pageOffsets.size()) - 1);
+        const auto pages = pdfPageItems();
+        idx = std::clamp(idx, 0, static_cast<int>(pages.size()) - 1);
         currentPageIdx = idx;
-        offset.setY(height() * 0.5 - pageOffsets[idx] * zoom);
-        emit pdfPagesChanged(currentPageIdx, static_cast<int>(pageOffsets.size()));
+        offset = QPointF(width() * 0.5, 88.0 - pages[idx]->y * zoom);
+        syncInlineEditorGeometry();
+        emit pdfPagesChanged(currentPageIdx, static_cast<int>(pages.size()));
     } else if (isPagedMode()) {
         const auto rects = getPageRects();
         idx = std::clamp(idx, 0, static_cast<int>(rects.size()) - 1);
         currentPageIdx = idx;
         offset = QPointF(width() * 0.5 - rects[idx].center().x() * zoom, 88.0 - rects[idx].top() * zoom);
+        syncInlineEditorGeometry();
         emit pdfPagesChanged(currentPageIdx, static_cast<int>(rects.size()));
     }
     emit scrollChanged();
@@ -1906,9 +1909,27 @@ void SlateCanvas::paintEvent(QPaintEvent*) {
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
     const QRectF viewW = visibleWorldRect();
-    const bool paged = isPagedMode();
+    const bool pdfOnly = hasPdf() && (layoutMode != "infinite");
+    const bool paged = !hasPdf() && isPagedMode();
 
-    if (paged) {
+    if (pdfOnly) {
+        // Focused PDF-only view: desk backdrop + clip strictly to PDF page sheets (no side space)
+        p.fillRect(rect(), theme_.isDark ? QColor(11, 13, 18) : QColor(226, 232, 240));
+        p.save();
+        p.translate(offset);
+        p.scale(zoom, zoom);
+        QPainterPath pageClip;
+        for (const auto& pg : pdfPageItems()) {
+            const QRectF pr(pg->x, pg->y, pg->w, pg->h);
+            if (pr.intersects(viewW.adjusted(-100, -100, 100, 100))) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(QColor(0, 0, 0, theme_.isDark ? 90 : 34));
+                p.drawRoundedRect(pr.translated(0, 6), 4.0, 4.0);
+            }
+            pageClip.addRect(pr);
+        }
+        if (!pageClip.isEmpty()) p.setClipPath(pageClip);
+    } else if (paged) {
         // Desk backdrop around pages
         p.fillRect(rect(), theme_.isDark ? QColor(11, 13, 18) : QColor(226, 232, 240));
         p.save();
@@ -2374,6 +2395,13 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
     hoverWorld_ = worldPos;
 
     auto insideAnyPage = [this](const QPointF& wp) {
+        if (hasPdf()) {
+            if (layoutMode == "infinite") return true;
+            for (const auto& pg : pdfPageItems()) {
+                if (QRectF(pg->x, pg->y, pg->w, pg->h).contains(wp)) return true;
+            }
+            return false;
+        }
         if (!isPagedMode()) return true;
         for (const auto& pr : getPageRects()) {
             if (pr.contains(wp)) return true;
@@ -2411,13 +2439,7 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         return;
     }
     if (et == "pen" || et == "highlighter" || et == "rainbow") {
-        if (isPagedMode()) {
-            bool insidePage = false;
-            for (const auto& pr : getPageRects()) {
-                if (pr.contains(worldPos)) { insidePage = true; break; }
-            }
-            if (!insidePage) return;
-        }
+        if (!insideAnyPage(worldPos)) return;
         activeStroke_ = std::make_shared<BoardItem>();
         activeStroke_->kind = BoardItem::Kind::Stroke;
         activeStroke_->penType = et;
@@ -2681,7 +2703,23 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
         return;
     }
     if (activeStroke_) {
-        if (isPagedMode()) {
+        if (hasPdf() && layoutMode != "infinite") {
+            bool insidePage = false;
+            for (const auto& pg : pdfPageItems()) {
+                if (QRectF(pg->x, pg->y, pg->w, pg->h).contains(worldPos)) { insidePage = true; break; }
+            }
+            if (!insidePage) {
+                if (activeStroke_->points.size() >= 2) {
+                    pushUndo();
+                    items.append(activeStroke_);
+                    markSpatialDirty();
+                    emit boardModified();
+                }
+                activeStroke_.reset();
+                update();
+                return;
+            }
+        } else if (!hasPdf() && isPagedMode()) {
             bool insidePage = false;
             for (const auto& pr : getPageRects()) {
                 if (pr.contains(worldPos)) { insidePage = true; break; }

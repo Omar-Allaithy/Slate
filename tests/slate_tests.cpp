@@ -836,17 +836,33 @@ private slots:
         win.canvas->items.append(stroke0);
         win.canvas->items.append(stroke1);
 
-        // Open Document & Background popover and verify PDF page management buttons exist
+        // Open Document & Background popover and verify PDF layout + page management buttons exist
         win.toggleBgPopover();
         QTest::qWait(30);
         bool hasBlankBtn = false, hasUpBtn = false, hasDnBtn = false, hasDelBtn = false;
+        bool hasInfBtn = false, hasPdfOnlyBtn = false, hasContBtn = false, hasFixedBtn = false;
         for (auto* b : win.findChildren<QPushButton*>()) {
             if (b->text() == "+ Blank") hasBlankBtn = true;
             if (b->text() == "↑") hasUpBtn = true;
             if (b->text() == "↓") hasDnBtn = true;
             if (b->text() == "Del Page") hasDelBtn = true;
+            if (b->text() == "Infinite") hasInfBtn = true;
+            if (b->text() == "PDF Only") hasPdfOnlyBtn = true;
+            if (b->text() == "Continuous") hasContBtn = true;
+            if (b->text() == "Fixed") hasFixedBtn = true;
         }
         QVERIFY(hasBlankBtn && hasUpBtn && hasDnBtn && hasDelBtn);
+        QVERIFY(hasInfBtn && hasPdfOnlyBtn && !hasContBtn && !hasFixedBtn);
+
+        // PDF Only mode blocks strokes outside PDF page bounds
+        win.canvas->layoutMode = "pdf_only";
+        win.canvas->tool = "pen";
+        const int beforeCount = win.canvas->items.size();
+        QTest::mousePress(win.canvas, Qt::LeftButton, Qt::NoModifier, QPoint(5, 5));
+        QTest::mouseMove(win.canvas, QPoint(20, 20));
+        QTest::mouseRelease(win.canvas, Qt::LeftButton, Qt::NoModifier, QPoint(20, 20));
+        QCOMPARE(win.canvas->items.size(), beforeCount);
+        win.canvas->layoutMode = "infinite";
 
         // 1) Insert blank page after Page 0 -> [0, -1, 1, 2]
         win.canvas->insertBlankPdfPageAfter(0);
@@ -927,13 +943,13 @@ private slots:
         QCOMPARE(c2.pdfPageItems().size(), 1);
         QVERIFY(!c2.deletePdfPage(0));
 
-        // Scrollbar drag updates Page HUD label in MainWindow!
+        // Scrollbar drag updates Page HUD label AND enables ↑ button to move page up!
         win.canvas->jumpToPage(0);
         QTest::qWait(15);
         auto* sb = win.findChild<QScrollBar*>();
         QVERIFY(sb != nullptr);
         sb->setValue(950);
-        QTest::qWait(20);
+        QTest::qWait(30);
         QVERIFY2(win.canvas->currentPageIdx == 2,
                  qPrintable(QString("Expected page 2 after scrollbar drag, got %1").arg(win.canvas->currentPageIdx)));
         bool hudUpdated = false;
@@ -941,6 +957,22 @@ private slots:
             if (lbl->isVisible() && lbl->text() == "3 / 3") { hudUpdated = true; break; }
         }
         QVERIFY2(hudUpdated, "Page HUD label must follow right scrollbar to 3 / 3");
+
+        // Open Document & Background popover, click ↑, and verify Page 2 moves up to index 1 and viewport translates!
+        win.toggleBgPopover();
+        QTest::qWait(30);
+        QPushButton* upAction = nullptr;
+        for (auto* b : win.findChildren<QPushButton*>()) {
+            if (b->text() == "↑" && b->isVisible()) { upAction = b; break; }
+        }
+        QVERIFY(upAction != nullptr);
+        QVERIFY(upAction->isEnabled());
+        const double yBefore = win.canvas->offset.y();
+        upAction->click();
+        QTest::qWait(20);
+        QCOMPARE(win.canvas->currentPageIdx, 1);
+        QCOMPARE(win.canvas->pdfPageItems()[1]->pdfPageIndex, 2);
+        QVERIFY(win.canvas->offset.y() != yBefore);
     }
 };
 
