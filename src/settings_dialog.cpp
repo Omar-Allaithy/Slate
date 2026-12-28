@@ -4,6 +4,7 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
@@ -17,29 +18,34 @@ namespace slate {
 SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePalette& theme, QWidget* parent)
     : QDialog(parent), prefs_(prefs), theme_(theme) {
     setWindowTitle("Slate Settings");
-    resize(740, 520);
+    resize(800, 580);
+    setMinimumSize(760, 540);
 
     const QString bg = theme_.isDark ? "#181A22" : "#FFFFFF";
     const QString sideBg = theme_.isDark ? "#12141B" : "#F1F5F9";
-    const QString border = theme_.isDark ? "rgba(255,255,255,26)" : "rgba(15,23,42,26)";
+    const QString fieldBg = theme_.isDark ? "#222530" : "#F8FAFC";
+    const QString border = theme_.isDark ? "rgba(255,255,255,34)" : "rgba(15,23,42,30)";
     const QString fg = theme_.text.name();
     const QString muted = theme_.textMuted.name();
     const QString acc = theme_.accent.name();
 
     setStyleSheet(QString(
         "QDialog { background: %1; color: %2; }"
-        "QLabel { color: %2; }"
-        "QComboBox { background: %3; color: %2; border: 1px solid %4; border-radius: 8px; padding: 6px 10px; }"
-        "QListWidget { background: %3; border: none; border-right: 1px solid %4; padding: 12px 8px; outline: none; }"
-        "QListWidget::item { color: %5; padding: 10px 14px; border-radius: 8px; margin-bottom: 4px; }"
+        "QLabel { color: %2; font-size: 13px; background: transparent; }"
+        "QComboBox { background: %3; color: %2; border: 1px solid %4; border-radius: 8px; padding: 7px 12px; min-height: 22px; min-width: 240px; font-size: 13px; }"
+        "QComboBox::drop-down { border: none; width: 24px; }"
+        "QComboBox QAbstractItemView { background: %3; color: %2; border: 1px solid %4; selection-background-color: %6; selection-color: #FFFFFF; }"
+        "QListWidget { background: %5; border: none; padding: 8px; outline: none; font-size: 13px; }"
+        "QListWidget::item { color: %7; padding: 11px 14px; border-radius: 9px; margin-bottom: 4px; }"
         "QListWidget::item:selected { background: %6; color: #FFFFFF; font-weight: 600; }"
-        "QPushButton { background: %3; color: %2; border: 1px solid %4; border-radius: 8px; padding: 7px 14px; }"
+        "QListWidget::item:hover:!selected { background: %3; color: %2; }"
+        "QPushButton { background: %3; color: %2; border: 1px solid %4; border-radius: 8px; padding: 8px 16px; font-size: 13px; min-height: 20px; }"
         "QPushButton:hover { border-color: %6; }"
-        "QCheckBox { color: %2; spacing: 8px; }"
+        "QCheckBox { color: %2; spacing: 9px; font-size: 13px; }"
         "QSlider::groove:horizontal { height: 5px; background: %4; border-radius: 2px; }"
         "QSlider::handle:horizontal { width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; background: %6; }"
         "QSlider::sub-page:horizontal { background: %6; border-radius: 2px; }"
-    ).arg(bg, fg, sideBg, border, muted, acc));
+    ).arg(bg, fg, fieldBg, border, sideBg, acc, muted));
 
     auto* root = new QHBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -47,12 +53,12 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
 
     // Sidebar
     auto* navWrap = new QWidget(this);
-    navWrap->setFixedWidth(185);
+    navWrap->setFixedWidth(195);
     navWrap->setStyleSheet(QString("background: %1; border-right: 1px solid %2;").arg(sideBg, border));
     auto* navLay = new QVBoxLayout(navWrap);
-    navLay->setContentsMargins(10, 18, 10, 14);
+    navLay->setContentsMargins(12, 22, 12, 16);
     auto* titleLbl = new QLabel("Settings", navWrap);
-    titleLbl->setStyleSheet("font-size: 18px; font-weight: 700; border: none; padding: 0 8px 10px 8px;");
+    titleLbl->setStyleSheet("font-size: 20px; font-weight: 700; border: none; padding: 0 8px 14px 8px;");
     navLay->addWidget(titleLbl);
 
     auto* nav = new QListWidget(navWrap);
@@ -64,22 +70,26 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
 
     // Content area
     auto* right = new QVBoxLayout();
-    right->setContentsMargins(26, 22, 26, 18);
+    right->setContentsMargins(30, 26, 30, 22);
+    right->setSpacing(14);
     auto* stack = new QStackedWidget(this);
 
     // --- Page 0: Document Defaults ---
     auto* docPage = new QWidget();
     auto* docLay = new QVBoxLayout(docPage);
     docLay->setContentsMargins(0, 0, 0, 0);
+    docLay->setSpacing(12);
     auto* docTitle = new QLabel("Document Defaults");
-    docTitle->setStyleSheet("font-size: 19px; font-weight: 700;");
+    docTitle->setStyleSheet("font-size: 20px; font-weight: 700;");
     auto* docSub = new QLabel("Applied when Slate opens a new board.");
-    docSub->setStyleSheet(QString("color: %1; margin-bottom: 10px;").arg(muted));
+    docSub->setStyleSheet(QString("color: %1; margin-bottom: 6px;").arg(muted));
     docLay->addWidget(docTitle);
     docLay->addWidget(docSub);
 
     auto* docForm = new QFormLayout();
-    docForm->setSpacing(12);
+    docForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    docForm->setHorizontalSpacing(22);
+    docForm->setVerticalSpacing(14);
 
     auto* modeCombo = new QComboBox();
     modeCombo->addItem("Whiteboard Mode", "board");
@@ -123,6 +133,7 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
 
     auto* spacingLbl = new QLabel(QString("Grid Spacing (%1 px)").arg(prefs_.value("default_grid_spacing", 32).toInt()));
     auto* spacingSlider = new QSlider(Qt::Horizontal);
+    spacingSlider->setMinimumWidth(240);
     spacingSlider->setRange(16, 64);
     spacingSlider->setValue(prefs_.value("default_grid_spacing", 32).toInt());
     connect(spacingSlider, &QSlider::valueChanged, this, [spacingLbl](int v) {
@@ -133,6 +144,7 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     const int opVal = qRound(prefs_.value("default_grid_opacity", 0.22).toDouble() * 100.0);
     auto* opLbl = new QLabel(QString("Grid Opacity (%1%)").arg(opVal));
     auto* opSlider = new QSlider(Qt::Horizontal);
+    opSlider->setMinimumWidth(240);
     opSlider->setRange(5, 80);
     opSlider->setValue(opVal);
     connect(opSlider, &QSlider::valueChanged, this, [opLbl](int v) {
@@ -143,7 +155,7 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     auto* bordersCheck = new QCheckBox("Show page borders in Fixed / Continuous modes");
     bordersCheck->setChecked(prefs_.value("show_page_borders", true).toBool());
     docLay->addLayout(docForm);
-    docLay->addSpacing(8);
+    docLay->addSpacing(6);
     docLay->addWidget(bordersCheck);
     docLay->addStretch();
     stack->addWidget(docPage);
@@ -152,13 +164,15 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     auto* appPage = new QWidget();
     auto* appLay = new QVBoxLayout(appPage);
     appLay->setContentsMargins(0, 0, 0, 0);
+    appLay->setSpacing(12);
     auto* appTitle = new QLabel("Appearance");
-    appTitle->setStyleSheet("font-size: 19px; font-weight: 700;");
+    appTitle->setStyleSheet("font-size: 20px; font-weight: 700;");
     appLay->addWidget(appTitle);
-    appLay->addSpacing(12);
 
     auto* appForm = new QFormLayout();
-    appForm->setSpacing(12);
+    appForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    appForm->setHorizontalSpacing(22);
+    appForm->setVerticalSpacing(16);
 
     auto* themeCombo = new QComboBox();
     themeCombo->addItem("Dark", "dark");
@@ -167,25 +181,35 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     appForm->addRow("Theme", themeCombo);
 
     auto* accentRow = new QHBoxLayout();
-    QString* chosenAccent = new QString(prefs_.value("accent_color", "#3B82F6").toString());
+    accentRow->setSpacing(8);
+    auto* chosenAccent = new QString(prefs_.value("accent_color", "#3B82F6").toString());
+    auto* accentBtns = new QVector<std::pair<QString, QPushButton*>>();
+    auto refreshAccentBtns = [accentBtns, chosenAccent]() {
+        for (const auto& pair : *accentBtns) {
+            const bool sel = pair.first.compare(*chosenAccent, Qt::CaseInsensitive) == 0;
+            pair.second->setStyleSheet(QString("background: %1; border-radius: 15px; border: %2px solid %3; min-height: 0; padding: 0;")
+                                           .arg(pair.first, sel ? "3" : "1", sel ? "#FFFFFF" : "rgba(128,128,128,80)"));
+        }
+    };
     for (const auto& pair : accentPresets()) {
         auto* btn = new QPushButton();
-        btn->setFixedSize(28, 28);
+        btn->setFixedSize(30, 30);
         btn->setToolTip(pair.first);
-        btn->setStyleSheet(QString("background: %1; border-radius: 14px; border: 2px solid %2;")
-                               .arg(pair.second, *chosenAccent == pair.second ? "#FFFFFF" : "transparent"));
-        connect(btn, &QPushButton::clicked, this, [chosenAccent, hex = pair.second, this]() {
+        btn->setCursor(Qt::PointingHandCursor);
+        accentBtns->append({pair.second, btn});
+        connect(btn, &QPushButton::clicked, this, [chosenAccent, hex = pair.second, refreshAccentBtns]() {
             *chosenAccent = hex;
-            prefs_["accent_color"] = hex;
+            refreshAccentBtns();
         });
         accentRow->addWidget(btn);
     }
+    refreshAccentBtns();
     auto* customAcc = new QPushButton("Custom...");
-    connect(customAcc, &QPushButton::clicked, this, [this, chosenAccent]() {
+    connect(customAcc, &QPushButton::clicked, this, [this, chosenAccent, refreshAccentBtns]() {
         const QColor c = QColorDialog::getColor(QColor(*chosenAccent), this, "Pick Accent Color");
         if (c.isValid()) {
             *chosenAccent = c.name();
-            prefs_["accent_color"] = c.name();
+            refreshAccentBtns();
         }
     });
     accentRow->addWidget(customAcc);
@@ -201,50 +225,91 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     auto* showZoom = new QCheckBox("Show floating zoom controls");
     showZoom->setChecked(prefs_.value("show_zoom", true).toBool());
     appLay->addLayout(appForm);
-    appLay->addSpacing(10);
+    appLay->addSpacing(8);
     appLay->addWidget(showZoom);
     appLay->addStretch();
     stack->addWidget(appPage);
 
-    // --- Page 2: Tool Palettes ---
+    // --- Page 2: Tool Palettes (FULL EDITABLE SWATCH PALETTES) ---
     auto* palPage = new QWidget();
     auto* palLay = new QVBoxLayout(palPage);
     palLay->setContentsMargins(0, 0, 0, 0);
+    palLay->setSpacing(14);
     auto* palTitle = new QLabel("Tool Palettes");
-    palTitle->setStyleSheet("font-size: 19px; font-weight: 700;");
-    auto* palSub = new QLabel("Choose default ink colors for Pen and Highlighter.");
-    palSub->setStyleSheet(QString("color: %1; margin-bottom: 10px;").arg(muted));
+    palTitle->setStyleSheet("font-size: 20px; font-weight: 700;");
+    auto* palSub = new QLabel("Click any swatch below to customize the colors shown in the Pen and Highlighter tool drawers.");
+    palSub->setWordWrap(true);
+    palSub->setStyleSheet(QString("color: %1;").arg(muted));
     palLay->addWidget(palTitle);
     palLay->addWidget(palSub);
 
-    auto* penDefBtn = new QPushButton("Default Pen Color");
-    const QString curPen = prefs_.value("default_pen_color", theme_.isDark ? "#F8FAFC" : "#0F172A").toString();
-    penDefBtn->setStyleSheet(QString("background: %1; color: %2; font-weight: 600; border-radius: 8px; padding: 10px;")
-                                 .arg(curPen, QColor(curPen).lightness() > 140 ? "#0F172A" : "#F8FAFC"));
-    connect(penDefBtn, &QPushButton::clicked, this, [this, penDefBtn]() {
-        const QColor c = QColorDialog::getColor(QColor(prefs_.value("default_pen_color", "#F8FAFC").toString()), this);
-        if (c.isValid()) {
-            prefs_["default_pen_color"] = c.name();
-            penDefBtn->setStyleSheet(QString("background: %1; color: %2; font-weight: 600; border-radius: 8px; padding: 10px;")
-                                         .arg(c.name(), c.lightness() > 140 ? "#0F172A" : "#F8FAFC"));
-        }
-    });
+    const QStringList defaultPenList = [&]() {
+        QStringList l;
+        for (const auto& s : (theme_.isDark ? penSwatchesDark() : penSwatchesLight())) l << s;
+        return l;
+    }();
+    const QStringList defaultHlList = [&]() {
+        QStringList l;
+        for (const auto& s : highlighterSwatches()) l << s;
+        return l;
+    }();
 
-    auto* hlDefBtn = new QPushButton("Default Highlighter Color");
-    const QString curHl = prefs_.value("default_highlighter_color", "#FDE047").toString();
-    hlDefBtn->setStyleSheet(QString("background: %1; color: #0F172A; font-weight: 600; border-radius: 8px; padding: 10px;").arg(curHl));
-    connect(hlDefBtn, &QPushButton::clicked, this, [this, hlDefBtn]() {
-        const QColor c = QColorDialog::getColor(QColor(prefs_.value("default_highlighter_color", "#FDE047").toString()), this);
-        if (c.isValid()) {
-            prefs_["default_highlighter_color"] = c.name();
-            hlDefBtn->setStyleSheet(QString("background: %1; color: %2; font-weight: 600; border-radius: 8px; padding: 10px;")
-                                        .arg(c.name(), c.lightness() > 140 ? "#0F172A" : "#F8FAFC"));
-        }
-    });
+    auto* penPalette = new QStringList(prefs_.value("pen_palette", defaultPenList).toStringList());
+    if (penPalette->size() != 8) *penPalette = defaultPenList;
+    auto* hlPalette = new QStringList(prefs_.value("highlighter_palette", defaultHlList).toStringList());
+    if (hlPalette->size() != 6) *hlPalette = defaultHlList;
 
-    palLay->addWidget(penDefBtn);
+    auto makePaletteEditor = [&](const QString& labelText, QStringList* listPtr, const QStringList& defaults) {
+        auto* box = new QVBoxLayout();
+        box->setSpacing(10);
+        auto* head = new QHBoxLayout();
+        auto* lbl = new QLabel(labelText);
+        lbl->setStyleSheet("font-size: 14px; font-weight: 700;");
+        auto* resetBtn = new QPushButton("Reset Defaults");
+        resetBtn->setStyleSheet(QString("padding: 4px 10px; font-size: 12px; color: %1;").arg(muted));
+        head->addWidget(lbl);
+        head->addStretch();
+        head->addWidget(resetBtn);
+        box->addLayout(head);
+
+        auto* grid = new QGridLayout();
+        grid->setSpacing(10);
+        auto* swatchBtns = new QVector<QPushButton*>();
+        auto refresh = [listPtr, swatchBtns]() {
+            for (int i = 0; i < swatchBtns->size(); ++i) {
+                const QString hex = (*listPtr)[i];
+                (*swatchBtns)[i]->setText(hex.toUpper());
+                (*swatchBtns)[i]->setStyleSheet(QString(
+                    "QPushButton { background: %1; color: %2; border: 2px solid rgba(128,128,128,70); border-radius: 10px; padding: 8px 6px; font-size: 11px; font-weight: 600; min-height: 36px; }"
+                    "QPushButton:hover { border-color: #FFFFFF; }"
+                ).arg(hex, QColor(hex).lightness() > 125 ? "#0F172A" : "#FFFFFF"));
+            }
+        };
+        for (int i = 0; i < listPtr->size(); ++i) {
+            auto* b = new QPushButton();
+            b->setCursor(Qt::PointingHandCursor);
+            swatchBtns->append(b);
+            connect(b, &QPushButton::clicked, this, [this, listPtr, i, refresh]() {
+                const QColor c = QColorDialog::getColor(QColor((*listPtr)[i]), this, "Pick Palette Color");
+                if (c.isValid()) {
+                    (*listPtr)[i] = c.name().toUpper();
+                    refresh();
+                }
+            });
+            grid->addWidget(b, i / 4, i % 4);
+        }
+        connect(resetBtn, &QPushButton::clicked, this, [listPtr, defaults, refresh]() {
+            *listPtr = defaults;
+            refresh();
+        });
+        refresh();
+        box->addLayout(grid);
+        return box;
+    };
+
+    palLay->addLayout(makePaletteEditor("Pen Color Palette (8 swatches)", penPalette, defaultPenList));
     palLay->addSpacing(8);
-    palLay->addWidget(hlDefBtn);
+    palLay->addLayout(makePaletteEditor("Highlighter Color Palette (6 swatches)", hlPalette, defaultHlList));
     palLay->addStretch();
     stack->addWidget(palPage);
 
@@ -254,7 +319,7 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     btnRow->addStretch();
     auto* cancelBtn = new QPushButton("Cancel");
     auto* applyBtn = new QPushButton("Apply");
-    applyBtn->setStyleSheet(QString("background: %1; color: #FFFFFF; border: none; font-weight: 600; padding: 8px 20px; border-radius: 8px;").arg(acc));
+    applyBtn->setStyleSheet(QString("background: %1; color: #FFFFFF; border: none; font-weight: 600; padding: 8px 24px; border-radius: 8px;").arg(acc));
     btnRow->addWidget(cancelBtn);
     btnRow->addWidget(applyBtn);
     right->addLayout(btnRow);
@@ -275,10 +340,20 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
         prefs_["toolbar_pos"] = dockPos->currentData().toString();
         prefs_["show_zoom"] = showZoom->isChecked();
         prefs_["accent_color"] = *chosenAccent;
+        prefs_["pen_palette"] = *penPalette;
+        prefs_["highlighter_palette"] = *hlPalette;
         delete chosenAccent;
+        delete accentBtns;
+        delete penPalette;
+        delete hlPalette;
         accept();
     });
-    connect(this, &QDialog::rejected, this, [chosenAccent]() { delete chosenAccent; });
+    connect(this, &QDialog::rejected, this, [chosenAccent, accentBtns, penPalette, hlPalette]() {
+        delete chosenAccent;
+        delete accentBtns;
+        delete penPalette;
+        delete hlPalette;
+    });
 }
 
 }  // namespace slate

@@ -177,6 +177,8 @@ void SlateMainWindow::loadPrefs() {
     prefs["show_page_borders"] = qs.value("show_page_borders", true);
     prefs["default_pen_color"] = qs.value("default_pen_color", "#F8FAFC");
     prefs["default_highlighter_color"] = qs.value("default_highlighter_color", "#FDE047");
+    if (qs.contains("pen_palette")) prefs["pen_palette"] = qs.value("pen_palette");
+    if (qs.contains("highlighter_palette")) prefs["highlighter_palette"] = qs.value("highlighter_palette");
 }
 
 void SlateMainWindow::savePrefs() {
@@ -285,22 +287,34 @@ void SlateMainWindow::buildTopBars() {
 void SlateMainWindow::buildToolBar() {
     toolDock_ = new FloatingCard(theme, 18.0, this);
     auto* lay = new QHBoxLayout(toolDock_);
-    lay->setContentsMargins(12, 8, 12, 8);
-    lay->setSpacing(4);
+    lay->setContentsMargins(14, 10, 14, 10);
+    lay->setSpacing(6);
 
     const QVector<std::pair<QString, QString>> tools = {
         {"select", "Select (S)"}, {"pan", "Pan (M)"},
+        {"|", ""},
         {"pen", "Pen (P)"}, {"highlighter", "Highlighter (H)"}, {"rainbow", "Rainbow Pen"},
         {"laser", "Laser Pointer (K)"}, {"eraser", "Eraser (E)"},
+        {"|", ""},
         {"rect", "Rectangle (R)"}, {"ellipse", "Ellipse (O)"}, {"diamond", "Diamond (D)"},
         {"triangle", "Triangle"}, {"line", "Line (L)"}, {"arrow", "Arrow (A)"},
+        {"|", ""},
         {"note", "Sticky Note (N)"}, {"text", "Text (T)"}, {"image", "Insert Image (I)"},
+        {"|", ""},
         {"undo", "Undo (Ctrl+Z)"}, {"redo", "Redo (Ctrl+Shift+Z)"},
     };
 
     for (const auto& pair : tools) {
+        if (pair.first == "|") {
+            auto* sep = new QWidget(toolDock_);
+            sep->setFixedSize(1, 24);
+            sep->setStyleSheet(QString("background: %1;").arg(theme.separator.name(QColor::HexArgb)));
+            lay->addWidget(sep);
+            continue;
+        }
         auto* btn = new QToolButton(toolDock_);
-        btn->setFixedSize(34, 34);
+        btn->setFixedSize(40, 40);
+        btn->setIconSize(QSize(22, 22));
         btn->setToolTip(pair.second);
         btn->setCursor(Qt::PointingHandCursor);
         const QString key = pair.first;
@@ -325,23 +339,22 @@ void SlateMainWindow::syncToolButtons() {
     const QString hov = theme.hoverBg.name(QColor::HexArgb);
     for (auto it = toolButtons_.cbegin(); it != toolButtons_.cend(); ++it) {
         const bool isAct = (it.key() == active);
-        it.value()->setIcon(makeIcon(it.key(), isAct ? Qt::white : theme.text, 20));
+        it.value()->setIcon(makeIcon(it.key(), isAct ? Qt::white : theme.text, 22));
         it.value()->setStyleSheet(QString(
-            "QToolButton { background: %1; border: none; border-radius: 9px; padding: 5px; }"
+            "QToolButton { background: %1; border: none; border-radius: 10px; padding: 6px; }"
             "QToolButton:hover { background: %2; }"
         ).arg(isAct ? acc : "transparent", isAct ? acc : hov));
     }
 }
 
 void SlateMainWindow::buildDrawer() {
-    drawer_ = new FloatingCard(theme, 14.0, this);
+    drawer_ = new FloatingCard(theme, 15.0, this);
     drawer_->hide();
     drawerAnim_ = new QPropertyAnimation(drawer_, "geometry", this);
-    drawerAnim_->setDuration(180);
-    drawerAnim_->setEasingCurve(QEasingCurve::OutCubic);
+    drawerAnim_->setDuration(150);
+    drawerAnim_->setEasingCurve(QEasingCurve::OutQuad);
     connect(drawerAnim_, &QPropertyAnimation::finished, this, [this]() {
         if (!drawerOpen_) drawer_->hide();
-        update();
     });
 }
 
@@ -366,8 +379,15 @@ void SlateMainWindow::populateDrawer() {
                             t == "triangle" || t == "line" || t == "arrow");
 
     if (isPenLike && t != "rainbow") {
-        const auto& swatches = isHl ? highlighterSwatches()
-                                    : (theme.isDark ? penSwatchesDark() : penSwatchesLight());
+        QVector<QString> swatches;
+        const QString palKey = isHl ? "highlighter_palette" : "pen_palette";
+        if (prefs.contains(palKey)) {
+            for (const auto& s : prefs.value(palKey).toStringList()) swatches.append(s);
+        }
+        if (swatches.isEmpty()) {
+            swatches = isHl ? highlighterSwatches()
+                            : (theme.isDark ? penSwatchesDark() : penSwatchesLight());
+        }
         const QString current = isHl ? canvas->highlighterColor : canvas->strokeColor;
         for (const auto& hex : swatches) {
             auto* b = new QToolButton(drawer_);
@@ -508,6 +528,8 @@ void SlateMainWindow::openDrawer() {
     drawer_->show();
     drawer_->raise();
     drawerAnim_->stop();
+    drawerAnim_->setDuration(150);
+    drawerAnim_->setEasingCurve(QEasingCurve::OutQuad);
     drawerAnim_->setStartValue(startRect);
     drawerAnim_->setEndValue(endRect);
     drawerAnim_->start();
@@ -517,11 +539,13 @@ void SlateMainWindow::closeDrawer() {
     if (!drawerOpen_) return;
     drawerOpen_ = false;
     drawerAnim_->stop();
+    drawerAnim_->setDuration(120);
+    drawerAnim_->setEasingCurve(QEasingCurve::InCubic);
     const QRect cur = drawer_->geometry();
+    const bool bottom = prefs.value("toolbar_pos", "top").toString() == "bottom";
     drawerAnim_->setStartValue(cur);
-    drawerAnim_->setEndValue(QRect(cur.x(), cur.y() - 10, cur.width(), cur.height()));
+    drawerAnim_->setEndValue(QRect(cur.x(), bottom ? cur.y() + 12 : cur.y() - 12, cur.width(), cur.height()));
     drawerAnim_->start();
-    canvas->update();
 }
 
 void SlateMainWindow::selectTool(const QString& key, bool openDrawerIfSame) {
