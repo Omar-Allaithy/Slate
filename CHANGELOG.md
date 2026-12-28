@@ -3,6 +3,14 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.3] - 2026-12-28
+
+### Fixed
+- **Popover & drawer stacking bug:** Added recursive `clearLayoutRecursive()` so switching layouts/patterns/colors cleanly removes all widgets inside nested `QHBoxLayout`s instead of stacking them on top of each other.
+- **Unified Whiteboard + PDF workflow:** Removed separate Whiteboard/PDF Annotate mode switchers from the popover and Settings. Importing a PDF now places locked white-backed pages right on your normal canvas with an automatic vertical scrollbar — write freely beside or on top of the PDF, and **Export PDF** exports *only* the exact PDF pages and the annotations on top of them.
+- **Remove PDF:** Added a **Remove PDF** button in the Document & Background popover (when a PDF is loaded) and in the Menu (with Undo support).
+- **Unsaved changes prompt:** Added dirty tracking (`•` in window title) and a **Save / Discard / Cancel** dialog on window close, New Board, and Open Board.
+
 ## [0.3.2] - 2026-12-28
 
 ### Fixed

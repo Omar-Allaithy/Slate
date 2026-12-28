@@ -51,6 +51,7 @@ public:
 
 protected:
     void resizeEvent(QResizeEvent* event) override;
+    void closeEvent(QCloseEvent* event) override;
     bool eventFilter(QObject* obj, QEvent* event) override;
 
 private:
@@ -80,8 +81,12 @@ private:
     void actionExportPdf();
     void actionExportPng();
     void actionExportSvg();
+    void actionRemovePdf();
+    bool maybeSaveChanges();
+    void markDirty(bool dirty);
 
     QString currentFilePath_;
+    bool isDirty_ = false;
     bool zenMode_ = false;
     bool drawerOpen_ = false;
     bool bgPopoverOpen_ = false;

@@ -5,6 +5,7 @@
 #include <QBuffer>
 #include <QCheckBox>
 #include <QClipboard>
+#include <QCloseEvent>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QFileDialog>
@@ -22,12 +23,30 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QSlider>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
 
 namespace slate {
+
+static void clearLayoutRecursive(QLayout* layout) {
+    if (!layout) return;
+    while (QLayoutItem* item = layout->takeAt(0)) {
+        if (QLayout* sub = item->layout()) {
+            clearLayoutRecursive(sub);
+            delete sub;
+        } else if (QWidget* w = item->widget()) {
+            w->hide();
+            w->setParent(nullptr);
+            w->deleteLater();
+            delete item;
+        } else {
+            delete item;
+        }
+    }
+}
 
 FloatingCard::FloatingCard(const ThemePalette& theme, double radius, QWidget* parent)
     : QWidget(parent), theme_(theme), radius_(radius) {
@@ -98,13 +117,16 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
         tempToolHighlight_ = key;
         syncToolButtons();
     });
+    connect(canvas, &SlateCanvas::boardModified, this, [this]() {
+        markDirty(true);
+    });
     connect(canvas, &SlateCanvas::scrollChanged, this, &SlateMainWindow::syncScrollBar);
     connect(vScroll_, &QScrollBar::valueChanged, this, [this](int val) {
         if (syncingScroll_) return;
-        const bool paged = canvas->isPagedMode() || (canvas->mode == "pdf" && !canvas->pageOffsets.isEmpty());
+        const bool paged = canvas->isPagedMode() || (canvas->hasPdf() && !canvas->pageOffsets.isEmpty());
         if (!paged) return;
         double totalH = 1000.0;
-        if (canvas->mode == "pdf") {
+        if (canvas->hasPdf() && !canvas->pageOffsets.isEmpty()) {
             totalH = canvas->pageOffsets.last() + 600.0;
         } else {
             totalH = canvas->getPageRects().last().bottom() + 200.0;
@@ -398,12 +420,13 @@ void SlateMainWindow::buildDrawer() {
 }
 
 void SlateMainWindow::populateDrawer() {
+    const QString t = canvas->tool;
+    if (t == "select" || t == "pan" || t == "laser" || t == "note" || t == "text") {
+        if (drawerOpen_) closeDrawer();
+        return;
+    }
     if (drawer_->layout()) {
-        QLayoutItem* item;
-        while ((item = drawer_->layout()->takeAt(0)) != nullptr) {
-            if (auto* w = item->widget()) { w->hide(); w->setParent(nullptr); w->deleteLater(); }
-            delete item;
-        }
+        clearLayoutRecursive(drawer_->layout());
         delete drawer_->layout();
     }
 
@@ -411,7 +434,6 @@ void SlateMainWindow::populateDrawer() {
     lay->setContentsMargins(14, 9, 14, 9);
     lay->setSpacing(8);
 
-    const QString t = canvas->tool;
     const bool isHl = (t == "highlighter");
     const bool isPenLike = (t == "pen" || t == "highlighter" || t == "rainbow" ||
                             t == "rect" || t == "ellipse" || t == "diamond" ||
@@ -438,7 +460,7 @@ void SlateMainWindow::populateDrawer() {
             connect(b, &QToolButton::clicked, this, [this, isHl, hex]() {
                 if (isHl) canvas->highlighterColor = hex;
                 else canvas->strokeColor = hex;
-                populateDrawer();
+                QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
             });
             lay->addWidget(b);
             b->show();
@@ -470,7 +492,7 @@ void SlateMainWindow::populateDrawer() {
                                  .arg(sel ? theme.accent.name() : "transparent", sel ? "#FFFFFF" : theme.text.name()));
             connect(b, &QToolButton::clicked, this, [this, sz]() {
                 canvas->highlighterWidth = sz;
-                populateDrawer();
+                QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
             });
             lay->addWidget(b);
             b->show();
@@ -488,7 +510,7 @@ void SlateMainWindow::populateDrawer() {
             b->setText("●");
             connect(b, &QToolButton::clicked, this, [this, sz]() {
                 canvas->strokeWidth = sz;
-                populateDrawer();
+                QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
             });
             lay->addWidget(b);
             b->show();
@@ -503,7 +525,7 @@ void SlateMainWindow::populateDrawer() {
                                  .arg(sel ? theme.accent.name() : "transparent", sel ? "#FFFFFF" : theme.text.name()));
             connect(b, &QToolButton::clicked, this, [this, st = sp.first]() {
                 canvas->strokeStyle = st;
-                populateDrawer();
+                QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
             });
             lay->addWidget(b);
             b->show();
@@ -616,11 +638,7 @@ void SlateMainWindow::buildBgPopover() {
 
 void SlateMainWindow::rebuildBgPopoverContent() {
     if (bgPopover_->layout()) {
-        QLayoutItem* item;
-        while ((item = bgPopover_->layout()->takeAt(0)) != nullptr) {
-            if (auto* w = item->widget()) { w->hide(); w->setParent(nullptr); w->deleteLater(); }
-            delete item;
-        }
+        clearLayoutRecursive(bgPopover_->layout());
         delete bgPopover_->layout();
     }
 
@@ -644,18 +662,25 @@ void SlateMainWindow::rebuildBgPopoverContent() {
     title->setStyleSheet(QString("font-size: 14px; font-weight: 700; color: %1;").arg(fg));
     lay->addWidget(title);
 
-    // Mode switcher
-    auto* modeLbl = new QLabel("Mode", bgPopover_);
-    modeLbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(muted));
-    lay->addWidget(modeLbl);
-    auto* modeRow = new QHBoxLayout();
-    auto* boardBtn = makeChip("Whiteboard", canvas->mode == "board");
-    auto* pdfBtn = makeChip("PDF Annotate", canvas->mode == "pdf");
-    connect(boardBtn, &QPushButton::clicked, this, [this]() { canvas->mode = "board"; rebuildBgPopoverContent(); canvas->resetView(); });
-    connect(pdfBtn, &QPushButton::clicked, this, [this]() { canvas->mode = "pdf"; rebuildBgPopoverContent(); canvas->resetView(); });
-    modeRow->addWidget(boardBtn);
-    modeRow->addWidget(pdfBtn);
-    lay->addLayout(modeRow);
+    // PDF section (only shown when a PDF is loaded on the canvas)
+    if (canvas->hasPdf()) {
+        auto* pdfRow = new QHBoxLayout();
+        auto* pdfLbl = new QLabel(QString("PDF loaded (%1 %2)")
+                                      .arg(canvas->pageOffsets.size())
+                                      .arg(canvas->pageOffsets.size() == 1 ? "page" : "pages"),
+                                  bgPopover_);
+        pdfLbl->setStyleSheet(QString("font-size: 12px; color: %1; font-weight: 600;").arg(fg));
+        auto* rmPdf = new QPushButton("Remove PDF", bgPopover_);
+        rmPdf->setStyleSheet("QPushButton { background: rgba(244,63,94,38); color: #F43F5E; border: 1px solid rgba(244,63,94,90); border-radius: 7px; padding: 4px 10px; font-size: 12px; font-weight: 600; }");
+        connect(rmPdf, &QPushButton::clicked, this, [this]() {
+            actionRemovePdf();
+            QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
+        });
+        pdfRow->addWidget(pdfLbl);
+        pdfRow->addStretch();
+        pdfRow->addWidget(rmPdf);
+        lay->addLayout(pdfRow);
+    }
 
     // Layout switcher
     auto* layLbl = new QLabel("Layout", bgPopover_);
@@ -666,15 +691,15 @@ void SlateMainWindow::rebuildBgPopoverContent() {
         auto* b = makeChip(lp.second, canvas->layoutMode == lp.first);
         connect(b, &QPushButton::clicked, this, [this, k = lp.first]() {
             canvas->layoutMode = k;
-            rebuildBgPopoverContent();
             canvas->resetView();
+            QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
         });
         layRow->addWidget(b);
     }
     lay->addLayout(layRow);
 
     // Page Format
-    if (canvas->layoutMode != "infinite" && canvas->mode == "board") {
+    if (canvas->layoutMode != "infinite") {
         auto* pfRow = new QHBoxLayout();
         auto* sizeCombo = new QComboBox(bgPopover_);
         int si = 0;
@@ -689,8 +714,16 @@ void SlateMainWindow::rebuildBgPopoverContent() {
         });
         auto* portBtn = makeChip("Port", canvas->pageOrientation == "portrait");
         auto* landBtn = makeChip("Land", canvas->pageOrientation == "landscape");
-        connect(portBtn, &QPushButton::clicked, this, [this]() { canvas->pageOrientation = "portrait"; rebuildBgPopoverContent(); canvas->resetView(); });
-        connect(landBtn, &QPushButton::clicked, this, [this]() { canvas->pageOrientation = "landscape"; rebuildBgPopoverContent(); canvas->resetView(); });
+        connect(portBtn, &QPushButton::clicked, this, [this]() {
+            canvas->pageOrientation = "portrait";
+            canvas->resetView();
+            QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
+        });
+        connect(landBtn, &QPushButton::clicked, this, [this]() {
+            canvas->pageOrientation = "landscape";
+            canvas->resetView();
+            QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
+        });
         pfRow->addWidget(sizeCombo, 1);
         pfRow->addWidget(portBtn);
         pfRow->addWidget(landBtn);
@@ -732,8 +765,8 @@ void SlateMainWindow::rebuildBgPopoverContent() {
                              .arg(cp.second, sel ? "2" : "1", sel ? acc : ringOff));
         connect(b, &QToolButton::clicked, this, [this, hex = cp.second]() {
             canvas->bgColor = QColor(hex);
-            rebuildBgPopoverContent();
             canvas->update();
+            QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
         });
         colRow->addWidget(b);
     }
@@ -764,8 +797,8 @@ void SlateMainWindow::rebuildBgPopoverContent() {
         auto* b = makeChip(pats[i].second, canvas->bgPattern == pats[i].first);
         connect(b, &QPushButton::clicked, this, [this, k = pats[i].first]() {
             canvas->bgPattern = k;
-            rebuildBgPopoverContent();
             canvas->update();
+            QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
         });
         (i < 4 ? pRow1 : pRow2)->addWidget(b);
     }
@@ -939,6 +972,9 @@ void SlateMainWindow::showMenu() {
     menu.addAction("Save As...", QKeySequence("Ctrl+Shift+S"), this, [this]() { actionSaveBoard(true); });
     menu.addSeparator();
     menu.addAction("Import PDF...", this, &SlateMainWindow::actionImportPdf);
+    if (canvas->hasPdf()) {
+        menu.addAction("Remove PDF", this, &SlateMainWindow::actionRemovePdf);
+    }
     menu.addAction("Insert Image...", QKeySequence("I"), this, &SlateMainWindow::actionInsertImage);
     menu.addSeparator();
     menu.addAction("Export PDF...", QKeySequence("Ctrl+E"), this, &SlateMainWindow::actionExportPdf);
@@ -951,11 +987,11 @@ void SlateMainWindow::showMenu() {
 }
 
 void SlateMainWindow::syncScrollBar() {
-    const bool paged = canvas->isPagedMode() || (canvas->mode == "pdf" && !canvas->pageOffsets.isEmpty());
+    const bool paged = canvas->isPagedMode() || (canvas->hasPdf() && !canvas->pageOffsets.isEmpty());
     vScroll_->setVisible(paged && !zenMode_);
     if (!paged) return;
     double totalH = 1000.0;
-    if (canvas->mode == "pdf") totalH = canvas->pageOffsets.last() + 600.0;
+    if (canvas->hasPdf() && !canvas->pageOffsets.isEmpty()) totalH = canvas->pageOffsets.last() + 600.0;
     else totalH = canvas->getPageRects().last().bottom() + 200.0;
     const double frac = std::clamp((86.0 - canvas->offset.y()) / std::max(1.0, totalH * canvas->zoom), 0.0, 1.0);
     syncingScroll_ = true;
@@ -1001,15 +1037,45 @@ bool SlateMainWindow::eventFilter(QObject* obj, QEvent* event) {
     return QMainWindow::eventFilter(obj, event);
 }
 
+void SlateMainWindow::markDirty(bool dirty) {
+    isDirty_ = dirty;
+    const QString name = currentFilePath_.isEmpty() ? QStringLiteral("Slate")
+                                                    : QStringLiteral("Slate — %1").arg(QFileInfo(currentFilePath_).fileName());
+    setWindowTitle(isDirty_ ? (name + QStringLiteral(" •")) : name);
+}
+
+bool SlateMainWindow::maybeSaveChanges() {
+    if (!isDirty_) return true;
+    const auto res = QMessageBox::question(
+        this,
+        "Unsaved Changes",
+        "You have unsaved changes on this board.\nDo you want to save before continuing?",
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+        QMessageBox::Save);
+    if (res == QMessageBox::Cancel) return false;
+    if (res == QMessageBox::Save) {
+        actionSaveBoard(false);
+        return !isDirty_;
+    }
+    return true;
+}
+
+void SlateMainWindow::closeEvent(QCloseEvent* event) {
+    if (maybeSaveChanges()) event->accept();
+    else event->ignore();
+}
+
 void SlateMainWindow::actionNewBoard() {
+    if (!maybeSaveChanges()) return;
     currentFilePath_.clear();
     canvas->clearBoard();
     applyDocDefaultsToCanvas();
     canvas->resetView();
-    setWindowTitle("Slate");
+    markDirty(false);
 }
 
 void SlateMainWindow::actionOpenBoard() {
+    if (!maybeSaveChanges()) return;
     const QString path = QFileDialog::getOpenFileName(this, "Open Slate Board", "", "Slate Boards (*.slate);;All Files (*)");
     if (path.isEmpty()) return;
     BoardState state;
@@ -1020,7 +1086,7 @@ void SlateMainWindow::actionOpenBoard() {
     }
     currentFilePath_ = path;
     canvas->restoreState(state);
-    setWindowTitle(QString("Slate — %1").arg(QFileInfo(path).fileName()));
+    markDirty(false);
 }
 
 void SlateMainWindow::actionSaveBoard(bool saveAs) {
@@ -1037,7 +1103,13 @@ void SlateMainWindow::actionSaveBoard(bool saveAs) {
         return;
     }
     currentFilePath_ = path;
-    setWindowTitle(QString("Slate — %1").arg(QFileInfo(path).fileName()));
+    markDirty(false);
+}
+
+void SlateMainWindow::actionRemovePdf() {
+    if (!canvas->hasPdf()) return;
+    canvas->removePdf();
+    syncScrollBar();
 }
 
 void SlateMainWindow::actionImportPdf() {

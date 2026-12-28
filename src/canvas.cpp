@@ -106,7 +106,7 @@ void SlateCanvas::resetView() {
         } else {
             offset = QPointF(width() * 0.5, height() * 0.5);
         }
-    } else if (mode == "pdf" && !pageOffsets.isEmpty()) {
+    } else if (hasPdf() && !pageOffsets.isEmpty()) {
         offset = QPointF(width() * 0.5, 92.0 - (pageOffsets[0] - 500.0) * zoom);
     } else {
         offset = QPointF(width() * 0.5, height() * 0.5);
@@ -146,8 +146,26 @@ void SlateCanvas::removeLastPage() {
     update();
 }
 
+void SlateCanvas::removePdf() {
+    if (!hasPdf()) return;
+    pushUndo();
+    items.erase(std::remove_if(items.begin(), items.end(), [&](const auto& it) {
+        return it && lockedIds.contains(it->id);
+    }), items.end());
+    lockedIds.clear();
+    pageOffsets.clear();
+    mode = "board";
+    currentPageIdx = 0;
+    selectedIds.clear();
+    emit selectionChanged(0);
+    emit pdfPagesChanged(0, isPagedMode() ? pageCount : 0);
+    emit scrollChanged();
+    emit boardModified();
+    update();
+}
+
 void SlateCanvas::jumpToPage(int idx) {
-    if (mode == "pdf" && !pageOffsets.isEmpty()) {
+    if (hasPdf() && !pageOffsets.isEmpty()) {
         idx = std::clamp(idx, 0, static_cast<int>(pageOffsets.size()) - 1);
         currentPageIdx = idx;
         offset.setY(height() * 0.5 - pageOffsets[idx] * zoom);
@@ -172,7 +190,7 @@ void SlateCanvas::scrollBy(double dxScreen, double dyScreen) {
 
 void SlateCanvas::updateCurrentPageFromScroll() {
     const double centerY = screenToWorld(QPointF(width() * 0.5, height() * 0.5)).y();
-    if (mode == "pdf" && !pageOffsets.isEmpty()) {
+    if (hasPdf() && !pageOffsets.isEmpty()) {
         int best = 0;
         double bestDist = 1e18;
         for (int i = 0; i < pageOffsets.size(); ++i) {
@@ -359,11 +377,16 @@ bool SlateCanvas::importPdfNative(const QString& path, QString* errOut) {
     }
 
     pushUndo();
-    items.clear();
+    // Replace any previously imported PDF pages while keeping user whiteboard drawings
+    if (!lockedIds.isEmpty()) {
+        items.erase(std::remove_if(items.begin(), items.end(), [&](const auto& it) {
+            return it && lockedIds.contains(it->id);
+        }), items.end());
+    }
     lockedIds.clear();
     pageOffsets.clear();
     selectedIds.clear();
-    mode = "pdf";
+    mode = "board";
 
     double yCursor = 0.0;
     const int total = doc.pageCount();
@@ -441,12 +464,13 @@ bool SlateCanvas::exportPdf(const QString& path, QString* errOut) {
     writer.setPageMargins(QMarginsF(0, 0, 0, 0));
 
     QVector<QRectF> pages;
-    if (isPagedMode()) {
-        pages = getPageRects();
-    } else if (mode == "pdf" && !lockedIds.isEmpty()) {
+    const bool exportingPdfDoc = hasPdf();
+    if (exportingPdfDoc) {
         for (const auto& it : items) {
             if (it && lockedIds.contains(it->id)) pages.append(it->boundingRect());
         }
+    } else if (isPagedMode()) {
+        pages = getPageRects();
     }
     if (pages.isEmpty()) {
         QRectF bounds;
@@ -470,7 +494,7 @@ bool SlateCanvas::exportPdf(const QString& path, QString* errOut) {
         return false;
     }
 
-    const bool drawBg = (mode != "pdf");
+    const bool drawBg = !exportingPdfDoc;
     for (int i = 0; i < pages.size(); ++i) {
         if (i > 0) {
             const auto sz = pages[i].size();
@@ -885,11 +909,11 @@ void SlateCanvas::paintEvent(QPaintEvent*) {
         // Clip all ink/shapes/notes to page sheets so nothing bleeds into inter-page gaps
         if (!pageClip.isEmpty()) p.setClipPath(pageClip);
     } else {
-        p.fillRect(rect(), mode == "pdf" ? (theme_.isDark ? QColor(11, 13, 18) : QColor(226, 232, 240)) : bgColor);
+        p.fillRect(rect(), bgColor);
         p.save();
         p.translate(offset);
         p.scale(zoom, zoom);
-        if (mode != "pdf") paintPatternInWorldRect(p, viewW);
+        paintPatternInWorldRect(p, viewW);
     }
 
     // Spatial viewport culling: only draw visible items!
@@ -1007,7 +1031,7 @@ void SlateCanvas::finishErase() {
 }
 
 void SlateCanvas::maybeExpandContinuousPages(double worldY) {
-    if (mode != "board" || layoutMode != "continuous") return;
+    if (layoutMode != "continuous") return;
     const auto rects = getPageRects();
     if (rects.isEmpty()) return;
     if (worldY > rects.last().bottom() - 180.0) {

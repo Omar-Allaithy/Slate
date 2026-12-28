@@ -40,7 +40,9 @@ public:
     void resetView();
 
     // Document & layout
-    bool isPagedMode() const { return mode == "board" && (layoutMode == "continuous" || layoutMode == "fixed"); }
+    bool isPagedMode() const { return layoutMode == "continuous" || layoutMode == "fixed"; }
+    bool hasPdf() const { return !lockedIds.isEmpty(); }
+    void removePdf();
     QVector<QRectF> getPageRects() const;
     void addPage();
     void removeLastPage();

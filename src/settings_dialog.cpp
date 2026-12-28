@@ -91,12 +91,6 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     docForm->setHorizontalSpacing(22);
     docForm->setVerticalSpacing(14);
 
-    auto* modeCombo = new QComboBox();
-    modeCombo->addItem("Whiteboard Mode", "board");
-    modeCombo->addItem("PDF Annotate Mode", "pdf");
-    modeCombo->setCurrentIndex(prefs_.value("default_mode", "board").toString() == "pdf" ? 1 : 0);
-    docForm->addRow("Startup Mode", modeCombo);
-
     auto* layoutCombo = new QComboBox();
     layoutCombo->addItem("Infinite Canvas", "infinite");
     layoutCombo->addItem("Continuous Pages", "continuous");
@@ -328,7 +322,7 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     connect(nav, &QListWidget::currentRowChanged, stack, &QStackedWidget::setCurrentIndex);
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
     connect(applyBtn, &QPushButton::clicked, this, [=, this]() {
-        prefs_["default_mode"] = modeCombo->currentData().toString();
+        prefs_["default_mode"] = "board";
         prefs_["default_layout"] = layoutCombo->currentData().toString();
         prefs_["default_page_size"] = sizeCombo->currentData().toString();
         prefs_["default_orientation"] = orientCombo->currentData().toString();
