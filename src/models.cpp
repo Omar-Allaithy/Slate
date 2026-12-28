@@ -275,6 +275,7 @@ bool saveSlateFile(const QString& path, const BoardState& state, QString* errOut
     QJsonArray locked;
     for (const auto& lid : state.lockedIds) locked.append(lid);
     root["locked_ids"] = locked;
+    if (!state.sourcePdfPath.isEmpty()) root["source_pdf_path"] = state.sourcePdfPath;
 
     QJsonObject cam;
     cam["x"] = state.camX;
@@ -347,6 +348,7 @@ bool loadSlateFile(const QString& path, BoardState& out, QString* errOut) {
 
     for (const auto& v : root["page_offsets"].toArray()) out.pageOffsets.append(v.toDouble());
     for (const auto& v : root["locked_ids"].toArray()) out.lockedIds.insert(v.toString());
+    out.sourcePdfPath = root["source_pdf_path"].toString();
 
     const QJsonObject cam = root["camera"].toObject();
     out.camX = cam["x"].toDouble(0.0);

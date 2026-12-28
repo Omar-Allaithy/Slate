@@ -94,14 +94,9 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(canvas, &SlateCanvas::zoomChanged, this, [this](double z) {
         if (zoomLbl_) zoomLbl_->setText(QString("%1%").arg(qRound(z * 100.0)));
     });
-    connect(canvas, &SlateCanvas::selectionChanged, this, [this](int) {
-        const auto img = canvas->singleSelectedImage();
-        if (img) {
-            const int pct = qRound(img->opacity * 100.0);
-            imgOpacitySlider_->blockSignals(true);
-            imgOpacitySlider_->setValue(pct);
-            imgOpacitySlider_->blockSignals(false);
-            imgOpacityLbl_->setText(QString("%1%").arg(pct));
+    connect(canvas, &SlateCanvas::selectionChanged, this, [this](int count) {
+        if (count > 0) {
+            rebuildImageBar();
             imageBar_->show();
             imageBar_->raise();
         } else {
@@ -162,7 +157,17 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
     bindKey("Ctrl+Shift+S", [this]() { actionSaveBoard(true); });
     bindKey("Ctrl+O", [this]() { actionOpenBoard(); });
     bindKey("Ctrl+E", [this]() { actionExportPdf(); });
+    bindKey("Ctrl+C", [this]() { canvas->copySelected(); });
+    bindKey("Ctrl+X", [this]() {
+        canvas->copySelected();
+        canvas->deleteSelected();
+    });
+    bindKey("Ctrl+D", [this]() { canvas->duplicateSelected(); });
     bindKey("Ctrl+V", [this]() {
+        if (canvas->hasInternalClipboard()) {
+            canvas->pasteClipboard();
+            return;
+        }
         const auto* md = QApplication::clipboard()->mimeData();
         if (md && md->hasImage()) {
             const QImage img = qvariant_cast<QImage>(md->imageData());
@@ -196,9 +201,11 @@ void SlateMainWindow::loadPrefs() {
     prefs["default_pen_width"] = qs.value("default_pen_width", 4);
     prefs["default_highlighter_width"] = qs.value("default_highlighter_width", 36);
     prefs["default_eraser_radius"] = qs.value("default_eraser_radius", 24);
+    prefs["eraser_mode"] = qs.value("eraser_mode", "whole");
     prefs["laser_fade_ms"] = qs.value("laser_fade_ms", 650);
     prefs["pressure_sensitivity"] = qs.value("pressure_sensitivity", true);
     prefs["smooth_ink"] = qs.value("smooth_ink", true);
+    prefs["shape_snap"] = qs.value("shape_snap", true);
     prefs["eraser_fade_preview"] = qs.value("eraser_fade_preview", true);
     prefs["auto_select_image"] = qs.value("auto_select_image", true);
     prefs["default_mode"] = qs.value("default_mode", "board");
@@ -243,9 +250,11 @@ void SlateMainWindow::applyDocDefaultsToCanvas() {
     canvas->strokeWidth = prefs.value("default_pen_width", 4).toDouble();
     canvas->highlighterWidth = prefs.value("default_highlighter_width", 36).toDouble();
     canvas->eraserRadius = prefs.value("default_eraser_radius", 24).toDouble();
+    canvas->eraserMode = prefs.value("eraser_mode", "whole").toString();
     canvas->laserFadeMs = prefs.value("laser_fade_ms", 650).toInt();
     canvas->pressureSensitivity = prefs.value("pressure_sensitivity", true).toBool();
     canvas->smoothInk = prefs.value("smooth_ink", true).toBool();
+    canvas->shapeSnap = prefs.value("shape_snap", true).toBool();
     canvas->eraserFadePreview = prefs.value("eraser_fade_preview", true).toBool();
     canvas->autoSelectImage = prefs.value("auto_select_image", true).toBool();
     canvas->cursorStyle = prefs.value("cursor_style", "crosshair").toString();
@@ -261,9 +270,11 @@ void SlateMainWindow::applyTheme(bool updateCanvasBg) {
     }
     canvas->setTheme(theme, updateCanvasBg);
     canvas->cursorStyle = prefs.value("cursor_style", "crosshair").toString();
+    canvas->eraserMode = prefs.value("eraser_mode", "whole").toString();
     canvas->laserFadeMs = prefs.value("laser_fade_ms", 650).toInt();
     canvas->pressureSensitivity = prefs.value("pressure_sensitivity", true).toBool();
     canvas->smoothInk = prefs.value("smooth_ink", true).toBool();
+    canvas->shapeSnap = prefs.value("shape_snap", true).toBool();
     canvas->eraserFadePreview = prefs.value("eraser_fade_preview", true).toBool();
     canvas->autoSelectImage = prefs.value("auto_select_image", true).toBool();
     canvas->updateToolCursor();
@@ -314,12 +325,7 @@ void SlateMainWindow::applyTheme(bool updateCanvasBg) {
         zBtns[0]->setIcon(makeIcon("minus", theme.text, 16));
         zBtns[1]->setIcon(makeIcon("plus", theme.text, 16));
     }
-    const auto iBtns = imageBar_->findChildren<QToolButton*>();
-    if (iBtns.size() >= 3) {
-        iBtns[0]->setIcon(makeIcon("front", theme.text, 18));
-        iBtns[1]->setIcon(makeIcon("back", theme.text, 18));
-        iBtns[2]->setIcon(makeIcon("trash", QColor("#F43F5E"), 18));
-    }
+    if (imageBar_ && imageBar_->isVisible()) rebuildImageBar();
 
     syncToolButtons();
     if (drawerOpen_) populateDrawer();
@@ -457,7 +463,7 @@ void SlateMainWindow::buildDrawer() {
 
 void SlateMainWindow::populateDrawer() {
     const QString t = canvas->tool;
-    if (t == "select" || t == "pan" || t == "laser" || t == "note" || t == "text") {
+    if (t == "pan" || t == "laser" || t == "note" || t == "text") {
         if (drawerOpen_) closeDrawer();
         return;
     }
@@ -469,6 +475,37 @@ void SlateMainWindow::populateDrawer() {
     auto* lay = new QHBoxLayout(drawer_);
     lay->setContentsMargins(14, 9, 14, 9);
     lay->setSpacing(8);
+
+    if (t == "select") {
+        auto addSelChip = [&](const QString& mode, const QString& label) {
+            auto* b = new QToolButton(drawer_);
+            b->setText(label);
+            const bool sel = (canvas->selectMode == mode);
+            b->setStyleSheet(QString("padding: 5px 12px; border-radius: 8px; font-weight: 600; background: %1; color: %2;")
+                                 .arg(sel ? theme.accent.name() : "transparent", sel ? "#FFFFFF" : theme.text.name()));
+            connect(b, &QToolButton::clicked, this, [this, mode]() {
+                canvas->selectMode = mode;
+                QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
+            });
+            lay->addWidget(b);
+            b->show();
+        };
+        addSelChip("rect", "Marquee");
+        addSelChip("lasso", "Lasso");
+        lay->invalidate();
+        lay->activate();
+        drawer_->adjustSize();
+        if (drawerOpen_) {
+            const QPoint dockCenter = toolDock_->geometry().center();
+            const int y = prefs.value("toolbar_pos", "top").toString() == "bottom"
+                              ? toolDock_->geometry().top() - drawer_->height() - 6
+                              : toolDock_->geometry().bottom() + 6;
+            drawer_->move(dockCenter.x() - drawer_->width() / 2, y);
+            drawer_->raise();
+            drawer_->update();
+        }
+        return;
+    }
 
     const bool isHl = (t == "highlighter");
     const bool isPenLike = (t == "pen" || t == "highlighter" || t == "rainbow" ||
@@ -612,7 +649,7 @@ void SlateMainWindow::populateDrawer() {
 
 void SlateMainWindow::openDrawer() {
     const QString t = canvas->tool;
-    if (t == "select" || t == "pan" || t == "laser" || t == "note" || t == "text") {
+    if (t == "pan" || t == "laser" || t == "note" || t == "text") {
         closeDrawer();
         return;
     }
@@ -661,7 +698,7 @@ void SlateMainWindow::selectTool(const QString& key, bool openDrawerIfSame) {
     canvas->markCursorDirty();
     syncToolButtons();
     if (wasOpen) {
-        if (key == "select" || key == "pan" || key == "laser" || key == "note" || key == "text") {
+        if (key == "pan" || key == "laser" || key == "note" || key == "text") {
             closeDrawer();
         } else {
             populateDrawer();
@@ -898,22 +935,74 @@ void SlateMainWindow::toggleBgPopover() {
 
 void SlateMainWindow::buildImageBar() {
     imageBar_ = new FloatingCard(theme, 14.0, this);
+    imageBar_->hide();
+}
+
+void SlateMainWindow::rebuildImageBar() {
+    if (imageBar_->layout()) {
+        clearLayoutRecursive(imageBar_->layout());
+        delete imageBar_->layout();
+    }
     auto* lay = new QHBoxLayout(imageBar_);
     lay->setContentsMargins(14, 7, 14, 7);
     lay->setSpacing(8);
 
-    auto* lbl = new QLabel("Opacity", imageBar_);
-    lbl->setStyleSheet("font-size: 12px; font-weight: 600;");
-    imgOpacitySlider_ = new QSlider(Qt::Horizontal, imageBar_);
-    imgOpacitySlider_->setRange(10, 100);
-    imgOpacitySlider_->setValue(100);
-    imgOpacitySlider_->setFixedWidth(100);
-    imgOpacityLbl_ = new QLabel("100%", imageBar_);
-    imgOpacityLbl_->setFixedWidth(36);
-    connect(imgOpacitySlider_, &QSlider::valueChanged, this, [this](int v) {
-        imgOpacityLbl_->setText(QString("%1%").arg(v));
-        canvas->setSelectedImageOpacity(v / 100.0);
-    });
+    const auto img = canvas->singleSelectedImage();
+    if (img) {
+        auto* lbl = new QLabel("Opacity", imageBar_);
+        lbl->setStyleSheet("font-size: 12px; font-weight: 600;");
+        imgOpacitySlider_ = new QSlider(Qt::Horizontal, imageBar_);
+        imgOpacitySlider_->setRange(10, 100);
+        const int pct = qRound(img->opacity * 100.0);
+        imgOpacitySlider_->setValue(pct);
+        imgOpacitySlider_->setFixedWidth(100);
+        imgOpacityLbl_ = new QLabel(QString("%1%").arg(pct), imageBar_);
+        imgOpacityLbl_->setFixedWidth(36);
+        connect(imgOpacitySlider_, &QSlider::valueChanged, this, [this](int v) {
+            imgOpacityLbl_->setText(QString("%1%").arg(v));
+            canvas->setSelectedImageOpacity(v / 100.0);
+        });
+        lay->addWidget(lbl);
+        lay->addWidget(imgOpacitySlider_);
+        lay->addWidget(imgOpacityLbl_);
+    } else {
+        // Quick recolor swatches for selected strokes / shapes / notes / text
+        QVector<QString> swatches;
+        if (prefs.contains("pen_palette")) {
+            for (const auto& s : prefs.value("pen_palette").toStringList()) swatches.append(s);
+        }
+        if (swatches.isEmpty()) swatches = theme.isDark ? penSwatchesDark() : penSwatchesLight();
+        const QString ringOff = theme.isDark ? "rgba(255,255,255,80)" : "rgba(15,23,42,75)";
+        for (int i = 0; i < std::min(6, static_cast<int>(swatches.size())); ++i) {
+            const QString hex = swatches[i];
+            auto* sw = new QToolButton(imageBar_);
+            sw->setFixedSize(22, 22);
+            sw->setToolTip("Recolor selected");
+            sw->setStyleSheet(QString("QToolButton { background: %1; border-radius: 11px; border: 1px solid %2; padding: 0; }")
+                                  .arg(hex, ringOff));
+            connect(sw, &QToolButton::clicked, this, [this, hex]() {
+                canvas->recolorSelected(hex);
+            });
+            lay->addWidget(sw);
+        }
+        auto* custom = new QToolButton(imageBar_);
+        custom->setText("+");
+        custom->setFixedSize(22, 22);
+        custom->setToolTip("Custom color");
+        custom->setStyleSheet(QString("QToolButton { color: %1; font-weight: 700; border-radius: 11px; border: 1px dashed %2; padding: 0; }")
+                                  .arg(theme.text.name(), theme.textMuted.name()));
+        connect(custom, &QToolButton::clicked, this, [this]() {
+            const QColor c = QColorDialog::getColor(QColor(canvas->strokeColor), this, "Recolor Selection");
+            if (c.isValid()) canvas->recolorSelected(c.name());
+        });
+        lay->addWidget(custom);
+    }
+
+    auto* dupBtn = new QToolButton(imageBar_);
+    dupBtn->setText("Dup");
+    dupBtn->setToolTip("Duplicate (Ctrl+D)");
+    dupBtn->setStyleSheet(QString("QToolButton { color: %1; font-size: 11px; font-weight: 600; padding: 4px 8px; border-radius: 7px; }").arg(theme.text.name()));
+    connect(dupBtn, &QToolButton::clicked, canvas, &SlateCanvas::duplicateSelected);
 
     auto* frontBtn = new QToolButton(imageBar_);
     frontBtn->setIcon(makeIcon("front", theme.text, 18));
@@ -927,17 +1016,18 @@ void SlateMainWindow::buildImageBar() {
 
     auto* delBtn = new QToolButton(imageBar_);
     delBtn->setIcon(makeIcon("trash", QColor("#F43F5E"), 18));
-    delBtn->setToolTip("Delete Image");
+    delBtn->setToolTip("Delete (Del)");
     connect(delBtn, &QToolButton::clicked, canvas, &SlateCanvas::deleteSelected);
 
-    lay->addWidget(lbl);
-    lay->addWidget(imgOpacitySlider_);
-    lay->addWidget(imgOpacityLbl_);
+    lay->addWidget(dupBtn);
     lay->addWidget(frontBtn);
     lay->addWidget(backBtn);
     lay->addWidget(delBtn);
+    for (auto* w : imageBar_->findChildren<QWidget*>()) w->show();
+    lay->invalidate();
+    lay->activate();
     imageBar_->adjustSize();
-    imageBar_->hide();
+    relayout();
 }
 
 void SlateMainWindow::buildZoomBar() {
@@ -968,7 +1058,9 @@ void SlateMainWindow::buildZoomBar() {
 }
 
 void SlateMainWindow::toggleTheme() {
-    prefs["theme"] = theme.isDark ? "light" : "dark";
+    const bool nextLight = theme.isDark;
+    prefs["theme"] = nextLight ? "light" : "dark";
+    prefs["default_bg_color"] = (nextLight ? lightTheme() : darkTheme()).defaultCanvasBg.name();
     savePrefs();
     applyTheme(true);
 }
@@ -993,6 +1085,8 @@ void SlateMainWindow::openSettings() {
         applyTheme(false);
         relayout();
     }
+    canvas->markCursorDirty();
+    canvas->updateToolCursor(true);
 }
 
 void SlateMainWindow::showMenu() {
@@ -1024,6 +1118,8 @@ void SlateMainWindow::showMenu() {
     menu.addAction("Clear Canvas", this, [this]() { canvas->clearBoard(); });
     menu.addAction("Settings...", this, &SlateMainWindow::openSettings);
     menu.exec(leftPill_->mapToGlobal(QPoint(0, leftPill_->height() + 4)));
+    canvas->markCursorDirty();
+    canvas->updateToolCursor(true);
 }
 
 void SlateMainWindow::syncScrollBar() {

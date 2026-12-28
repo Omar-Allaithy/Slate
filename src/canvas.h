@@ -39,7 +39,7 @@ public:
     QRectF visibleWorldRect() const;
     void setZoom(double newZoom, const QPointF* anchorScreen = nullptr);
     void resetView();
-    void updateToolCursor();
+    void updateToolCursor(bool force = false);
     void markCursorDirty() { cursorDirty_ = true; }
 
     // Document & layout
@@ -58,6 +58,11 @@ public:
     void redo();
     void clearBoard();
     void deleteSelected();
+    void copySelected();
+    bool hasInternalClipboard() const { return !clipboardItems_.isEmpty(); }
+    void pasteClipboard();
+    void duplicateSelected();
+    void recolorSelected(const QString& colorHex);
     void bringSelectedToFront();
     void sendSelectedToBack();
     void setSelectedImageOpacity(double opacity);
@@ -80,6 +85,7 @@ public:
     QSet<QString> selectedIds;
     QSet<QString> lockedIds;
     QVector<double> pageOffsets;
+    QString sourcePdfPath;
     int currentPageIdx = 0;
 
     QPointF offset{0.0, 0.0};
@@ -99,6 +105,7 @@ public:
 
     // Independent tool state
     QString tool = "pen";
+    QString selectMode = "rect";        // rect | lasso
     QString cursorStyle = "crosshair";  // crosshair | dot | ring | system
     QString strokeColor = "#F8FAFC";
     QString fillColor;
@@ -108,15 +115,20 @@ public:
     QString highlighterColor = "#FDE047";
     double highlighterWidth = 36.0;
     double highlighterOpacity = 0.36;
+    QString eraserMode = "whole";  // whole | partial
     double eraserRadius = 24.0;
     bool pressureSensitivity = true;
     bool smoothInk = true;
+    bool shapeSnap = true;
     int laserFadeMs = 650;
     bool eraserFadePreview = true;
     bool autoSelectImage = true;
     int noteColorIdx = 0;
     int textSize = 22;
     bool textBold = false;
+
+    // Static geometric recognizer (exposed for unit testing)
+    static bool detectSnappedShape(const BoardItem& stroke, BoardItem& outShape);
 
 signals:
     void zoomChanged(double zoom);
@@ -140,12 +152,13 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
     void enterEvent(QEnterEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void focusInEvent(QFocusEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
 
 private:
-    enum class ResizeCorner { None, TopLeft, TopRight, BottomLeft, BottomRight };
+    enum class ResizeCorner { None, TopLeft, TopRight, BottomLeft, BottomRight, Top, Bottom, Left, Right };
 
     void paintPatternInWorldRect(QPainter& p, const QRectF& rect) const;
     void paintItem(QPainter& p, const BoardItem& it, bool isPreview = false) const;
@@ -157,10 +170,13 @@ private:
                            double maxWidth, qint64 lifeMs, bool glow) const;
     void paintSelectionOverlay(QPainter& p) const;
 
+    QRectF selectedBounds() const;
     std::shared_ptr<BoardItem> hitTest(const QPointF& worldPos, bool allowLocked = false) const;
-    ResizeCorner hitTestImageHandle(const QPointF& screenPos, std::shared_ptr<BoardItem>& outItem) const;
+    ResizeCorner hitTestSelectionHandle(const QPointF& screenPos) const;
     bool strokeHitsEraser(const BoardItem& it, const QPointF& worldPos, double radius) const;
     void applyEraserAt(const QPointF& worldPos);
+    void applyPartialEraserAt(const QPointF& worldPos);
+    void trySnapActiveStroke();
     void finishErase();
     void maybeExpandContinuousPages(double worldY);
     void updateCurrentPageFromScroll();
@@ -188,6 +204,7 @@ private:
     std::shared_ptr<BoardItem> activeShape_;
     QSet<QString> erasePendingIds_;
     bool eraseInProgress_ = false;
+    bool eraseUndoPushed_ = false;
 
     bool panning_ = false;
     bool spaceHeld_ = false;
@@ -200,10 +217,14 @@ private:
     bool marqueeActive_ = false;
     QPointF marqueeStart_;
     QPointF marqueeEnd_;
+    QPolygonF lassoPoints_;
+    QVector<std::shared_ptr<BoardItem>> clipboardItems_;
+    int pasteCount_ = 0;
 
-    std::shared_ptr<BoardItem> resizingImage_;
+    bool resizingSelection_ = false;
     ResizeCorner resizeCorner_ = ResizeCorner::None;
     QRectF resizeStartRect_;
+    QVector<std::pair<QString, std::shared_ptr<BoardItem>>> resizeStartItems_;
     bool resizeUndoPushed_ = false;
 
     QString tempTool_;
@@ -216,6 +237,8 @@ private:
     QVector<TrailPoint> eraserTrail_;
     QElapsedTimer clock_;
     QTimer trailTimer_;
+    QTimer snapTimer_;
+    QPointF snapAnchorScreen_;
     double rainbowHue_ = 0.0;
 };
 

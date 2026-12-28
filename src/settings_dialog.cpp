@@ -240,6 +240,13 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     });
     drawForm->addRow(hlWLbl, hlWSlider);
 
+    auto* eraserModeCombo = new QComboBox();
+    eraserModeCombo->addItem("Total (delete whole stroke)", "whole");
+    eraserModeCombo->addItem("Partial (erase touched part)", "partial");
+    const QString curErMode = prefs_.value("eraser_mode", "whole").toString();
+    eraserModeCombo->setCurrentIndex(curErMode == "partial" ? 1 : 0);
+    drawForm->addRow("Eraser Mode", eraserModeCombo);
+
     const int defEr = prefs_.value("default_eraser_radius", 24).toInt();
     auto* erLbl = new QLabel(QString("Default Eraser Size (%1 px)").arg(defEr));
     auto* erSlider = new QSlider(Qt::Horizontal);
@@ -267,7 +274,9 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     pressureCheck->setChecked(prefs_.value("pressure_sensitivity", true).toBool());
     auto* smoothCheck = new QCheckBox("Smooth handwriting strokes (quadratic Bézier)");
     smoothCheck->setChecked(prefs_.value("smooth_ink", true).toBool());
-    auto* eraserPreviewCheck = new QCheckBox("Fade items smoothly while erasing (uncheck for instant delete)");
+    auto* shapeSnapCheck = new QCheckBox("Draw-and-hold shape snapping (lines, rects, circles, triangles)");
+    shapeSnapCheck->setChecked(prefs_.value("shape_snap", true).toBool());
+    auto* eraserPreviewCheck = new QCheckBox("Fade items smoothly while erasing (Total mode only)");
     eraserPreviewCheck->setChecked(prefs_.value("eraser_fade_preview", true).toBool());
     auto* autoSelectImgCheck = new QCheckBox("Switch to Select tool after inserting an image");
     autoSelectImgCheck->setChecked(prefs_.value("auto_select_image", true).toBool());
@@ -276,6 +285,7 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     drawLay->addSpacing(8);
     drawLay->addWidget(pressureCheck);
     drawLay->addWidget(smoothCheck);
+    drawLay->addWidget(shapeSnapCheck);
     drawLay->addWidget(eraserPreviewCheck);
     drawLay->addWidget(autoSelectImgCheck);
     drawLay->addStretch();
@@ -466,9 +476,11 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
         prefs_["default_pen_width"] = penWSlider->value();
         prefs_["default_highlighter_width"] = hlWSlider->value();
         prefs_["default_eraser_radius"] = erSlider->value();
+        prefs_["eraser_mode"] = eraserModeCombo->currentData().toString();
         prefs_["laser_fade_ms"] = laserSlider->value();
         prefs_["pressure_sensitivity"] = pressureCheck->isChecked();
         prefs_["smooth_ink"] = smoothCheck->isChecked();
+        prefs_["shape_snap"] = shapeSnapCheck->isChecked();
         prefs_["eraser_fade_preview"] = eraserPreviewCheck->isChecked();
         prefs_["auto_select_image"] = autoSelectImgCheck->isChecked();
         prefs_["theme"] = themeCombo->currentData().toString();

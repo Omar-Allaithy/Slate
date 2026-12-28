@@ -3,6 +3,23 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-28
+
+### Added
+- **Draw-and-Hold shape snapping:** Pause stylus `380 ms` to snap hand-drawn lines (Pen & Highlighter), circles/ellipses, squares/rectangles, and triangles into crisp shapes (`shape_snap` toggle in **Settings → Drawing & Tools**).
+- **True vector PDF overlay export (`qpdf`):** Preserves original PDF pages untouched (selectable/searchable text, tiny file size, mixed Portrait/Landscape) and layers only your annotations on top. Falls back cleanly to Ghostscript export if the original PDF is missing.
+- **Partial vs Total Eraser mode:** Choose `Total (delete whole stroke)` or `Partial (erase touched part)` in **Settings → Drawing & Tools**; partial mode densifies sparse lines, preserves colors/pressure, and skips locked PDF pages.
+- **Full Select tool overhaul:**
+  - Freeform **Lasso** + rectangular **Marquee** drawer on active Select button.
+  - **≥ 80% coverage threshold** for both Marquee and Lasso so partial grazes aren't accidentally selected.
+  - **Copy / Cut / Paste / Duplicate** (`Ctrl+C`, `Ctrl+X`, `Ctrl+V`, `Ctrl+D`) with cascading `(+24, +24)` paste offsets.
+  - **Contextual Selection Bar** with quick recolor swatches, `+` custom color picker (auto-contrast text on sticky notes), `Dup`, Bring to Front, Send to Back, and Delete.
+  - **Universal Move & 8-Handle Resize:** Drag anywhere inside the selection box (even hollow shapes/groups), resize proportionally with 4 corners (`Shift` for free aspect), and **stretch freely with 4 edge midpoint pills** (`Top`, `Bottom`, `Left`, `Right`) on **all** selections including images.
+
+### Fixed
+- **KDE Wayland cursor persistence:** `leaveEvent()` marks cursor dirty and `updateToolCursor(true)` calls `unsetCursor()` before `setCursor()`, forcing KWin to refresh custom cursors after menus, dialogs, popovers, and image inserts. Replaced `Qt::CrossCursor` with a crisp custom high-contrast Plus cursor.
+- **Theme/background sync:** Toggling Light/Dark mode now updates the saved `default_bg_color` so reopening Slate never mixes light UI pills with a dark canvas.
+
 ## [0.3.6] - 2026-12-28
 
 ### Added

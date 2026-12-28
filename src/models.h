@@ -72,6 +72,7 @@ struct BoardState {
     bool showPageBorders = true;
     QVector<double> pageOffsets;
     QSet<QString> lockedIds;
+    QString sourcePdfPath;
     double camX = 0.0;
     double camY = 0.0;
     double zoom = 1.0;

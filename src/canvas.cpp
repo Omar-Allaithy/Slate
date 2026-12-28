@@ -67,6 +67,10 @@ SlateCanvas::SlateCanvas(const ThemePalette& theme, QWidget* parent)
         }
         update();
     });
+
+    snapTimer_.setSingleShot(true);
+    snapTimer_.setInterval(380);
+    connect(&snapTimer_, &QTimer::timeout, this, &SlateCanvas::trySnapActiveStroke);
 }
 
 void SlateCanvas::setTheme(const ThemePalette& theme, bool updateBg) {
@@ -89,26 +93,55 @@ QRectF SlateCanvas::visibleWorldRect() const {
     return QRectF(tl, br).normalized();
 }
 
-void SlateCanvas::updateToolCursor() {
+void SlateCanvas::updateToolCursor(bool force) {
+    const bool needForce = force || cursorDirty_;
     cursorDirty_ = false;
     const QString et = effectiveTool();
+
+    auto applyCursor = [&](const QCursor& cur) {
+        if (needForce) unsetCursor();
+        setCursor(cur);
+    };
+
     if (et == "eraser") {
-        setCursor(Qt::BlankCursor);
+        applyCursor(Qt::BlankCursor);
         showEraserCursor_ = true;
         return;
     }
     showEraserCursor_ = false;
     if (et == "pan") {
-        setCursor(panning_ ? Qt::ClosedHandCursor : Qt::OpenHandCursor);
+        applyCursor(panning_ ? Qt::ClosedHandCursor : Qt::OpenHandCursor);
         return;
     }
+    auto makePlusCursor = []() {
+        constexpr int sz = 25;
+        constexpr int dpr = 2;
+        QPixmap pm(sz * dpr, sz * dpr);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        QPainter p(&pm);
+        p.setRenderHint(QPainter::Antialiasing, false);
+        const int c = sz / 2;
+        p.setPen(QPen(QColor(0, 0, 0, 195), 3.0, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(c - 8, c, c - 2, c);
+        p.drawLine(c + 2, c, c + 8, c);
+        p.drawLine(c, c - 8, c, c - 2);
+        p.drawLine(c, c + 2, c, c + 8);
+        p.setPen(QPen(QColor(255, 255, 255, 245), 1.4, Qt::SolidLine, Qt::RoundCap));
+        p.drawLine(c - 8, c, c - 2, c);
+        p.drawLine(c + 2, c, c + 8, c);
+        p.drawLine(c, c - 8, c, c - 2);
+        p.drawLine(c, c + 2, c, c + 8);
+        p.end();
+        return QCursor(pm, c, c);
+    };
     if (et == "pen" || et == "highlighter" || et == "rainbow") {
         if (cursorStyle == "system") {
-            setCursor(Qt::ArrowCursor);
+            applyCursor(Qt::ArrowCursor);
             return;
         }
         if (cursorStyle == "crosshair") {
-            setCursor(Qt::CrossCursor);
+            applyCursor(makePlusCursor());
             return;
         }
         constexpr int sz = 28;
@@ -145,7 +178,7 @@ void SlateCanvas::updateToolCursor() {
             p.drawEllipse(c, std::min(3.0, std::max(1.8, r * 0.45)), std::min(3.0, std::max(1.8, r * 0.45)));
         }
         p.end();
-        setCursor(QCursor(pm, sz / 2, sz / 2));
+        applyCursor(QCursor(pm, sz / 2, sz / 2));
         return;
     }
     if (et == "laser") {
@@ -165,15 +198,15 @@ void SlateCanvas::updateToolCursor() {
         p.setBrush(Qt::white);
         p.drawEllipse(c, 2.0, 2.0);
         p.end();
-        setCursor(QCursor(pm, sz / 2, sz / 2));
+        applyCursor(QCursor(pm, sz / 2, sz / 2));
         return;
     }
     if (et == "rect" || et == "ellipse" || et == "diamond" || et == "triangle" ||
         et == "line" || et == "arrow" || et == "note" || et == "text") {
-        setCursor(Qt::CrossCursor);
+        applyCursor(makePlusCursor());
         return;
     }
-    setCursor(Qt::ArrowCursor);
+    applyCursor(Qt::ArrowCursor);
 }
 
 void SlateCanvas::setZoom(double newZoom, const QPointF* anchorScreen) {
@@ -375,6 +408,64 @@ void SlateCanvas::deleteSelected() {
     update();
 }
 
+void SlateCanvas::copySelected() {
+    if (selectedIds.isEmpty()) return;
+    clipboardItems_.clear();
+    for (const auto& it : items) {
+        if (it && selectedIds.contains(it->id) && !lockedIds.contains(it->id)) {
+            clipboardItems_.append(it->clone());
+        }
+    }
+    pasteCount_ = 0;
+}
+
+void SlateCanvas::pasteClipboard() {
+    if (clipboardItems_.isEmpty()) return;
+    pushUndo();
+    ++pasteCount_;
+    const double d = 24.0 * pasteCount_;
+    selectedIds.clear();
+    for (const auto& src : clipboardItems_) {
+        if (!src) continue;
+        auto cp = src->clone();
+        cp->id = newId();
+        cp->translate(d, d);
+        items.append(cp);
+        selectedIds.insert(cp->id);
+    }
+    tool = "select";
+    updateToolCursor(true);
+    emit selectionChanged(static_cast<int>(selectedIds.size()));
+    emit boardModified();
+    update();
+}
+
+void SlateCanvas::duplicateSelected() {
+    if (selectedIds.isEmpty()) return;
+    copySelected();
+    pasteClipboard();
+}
+
+void SlateCanvas::recolorSelected(const QString& colorHex) {
+    if (selectedIds.isEmpty() || !QColor(colorHex).isValid()) return;
+    bool changed = false;
+    for (const auto& it : items) {
+        if (!it || !selectedIds.contains(it->id) || lockedIds.contains(it->id)) continue;
+        if (it->kind == BoardItem::Kind::Image) continue;
+        if (!changed) { pushUndo(); changed = true; }
+        if (it->kind == BoardItem::Kind::Note) {
+            it->bgColor = colorHex;
+            it->textColor = QColor(colorHex).lightness() > 140 ? "#1E293B" : "#F8FAFC";
+        } else {
+            it->color = colorHex;
+        }
+    }
+    if (changed) {
+        emit boardModified();
+        update();
+    }
+}
+
 void SlateCanvas::bringSelectedToFront() {
     if (selectedIds.isEmpty()) return;
     pushUndo();
@@ -487,6 +578,7 @@ bool SlateCanvas::importPdfNative(const QString& path, QString* errOut) {
     lockedIds.clear();
     pageOffsets.clear();
     selectedIds.clear();
+    sourcePdfPath = QFileInfo(path).absoluteFilePath();
     mode = "board";
 
     double yCursor = 0.0;
@@ -560,6 +652,72 @@ void SlateCanvas::renderSceneForPdf(QPainter& p, const QRectF& worldRect, bool d
 }
 
 bool SlateCanvas::exportPdf(const QString& path, QString* errOut) {
+    const bool exportingPdfDoc = hasPdf();
+    QVector<QRectF> pages;
+    if (exportingPdfDoc) {
+        for (const auto& it : items) {
+            if (it && lockedIds.contains(it->id)) pages.append(it->boundingRect());
+        }
+    } else if (isPagedMode()) {
+        pages = getPageRects();
+    }
+
+    // True vector PDF overlay export via qpdf: keeps original text selectable, crisp, and tiny!
+    const QString qpdfBin = QStandardPaths::findExecutable("qpdf");
+    if (exportingPdfDoc && !sourcePdfPath.isEmpty() && QFileInfo::exists(sourcePdfPath) && !qpdfBin.isEmpty()) {
+        QPdfDocument srcDoc;
+        if (srcDoc.load(sourcePdfPath) == QPdfDocument::Error::None && srcDoc.pageCount() == pages.size() && pages.size() > 0) {
+            QTemporaryFile overlayFile;
+            overlayFile.setFileTemplate(QFileInfo(path).absolutePath() + "/.slate_overlay_XXXXXX.pdf");
+            overlayFile.setAutoRemove(true);
+            if (overlayFile.open()) {
+                const QString overlayPath = overlayFile.fileName();
+                overlayFile.close();
+
+                QPdfWriter ow(overlayPath);
+                ow.setResolution(150);
+                ow.setPageMargins(QMarginsF(0, 0, 0, 0));
+                const QSizeF firstPt = srcDoc.pagePointSize(0);
+                ow.setPageSize(QPageSize(firstPt, QPageSize::Point));
+
+                QPainter op(&ow);
+                if (op.isActive()) {
+                    op.setRenderHint(QPainter::Antialiasing, true);
+                    op.setRenderHint(QPainter::SmoothPixmapTransform, true);
+                    for (int i = 0; i < pages.size(); ++i) {
+                        if (i > 0) {
+                            ow.setPageSize(QPageSize(srcDoc.pagePointSize(i), QPageSize::Point));
+                            ow.newPage();
+                        }
+                        const QRectF pr = pages[i];
+                        const QRectF devRect = ow.pageLayout().paintRectPixels(ow.resolution());
+                        op.save();
+                        op.setClipRect(devRect);
+                        const double sx = devRect.width() / std::max(1.0, pr.width());
+                        const double sy = devRect.height() / std::max(1.0, pr.height());
+                        op.translate(devRect.left(), devRect.top());
+                        op.scale(sx, sy);
+                        op.translate(-pr.left(), -pr.top());
+                        op.setClipRect(pr, Qt::IntersectClip);
+                        for (const auto& it : items) {
+                            if (!it || lockedIds.contains(it->id)) continue;
+                            if (!it->boundingRect().intersects(pr.adjusted(-20, -20, 20, 20))) continue;
+                            paintItem(op, *it, false);
+                        }
+                        op.restore();
+                    }
+                    op.end();
+
+                    QProcess qpdf;
+                    qpdf.start(qpdfBin, {sourcePdfPath, "--overlay", overlayPath, "--", path});
+                    if (qpdf.waitForFinished(120000) && qpdf.exitCode() == 0 && QFileInfo::exists(path) && QFileInfo(path).size() > 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+
     const QString gsBin = QStandardPaths::findExecutable("gs");
     QString rawPdfPath = path;
     QTemporaryFile tmpPdf;
@@ -576,15 +734,6 @@ bool SlateCanvas::exportPdf(const QString& path, QString* errOut) {
     writer.setResolution(150);
     writer.setPageMargins(QMarginsF(0, 0, 0, 0));
 
-    QVector<QRectF> pages;
-    const bool exportingPdfDoc = hasPdf();
-    if (exportingPdfDoc) {
-        for (const auto& it : items) {
-            if (it && lockedIds.contains(it->id)) pages.append(it->boundingRect());
-        }
-    } else if (isPagedMode()) {
-        pages = getPageRects();
-    }
     if (pages.isEmpty()) {
         QRectF bounds;
         bool first = true;
@@ -694,6 +843,7 @@ BoardState SlateCanvas::snapshotState() const {
     s.showPageBorders = showPageBorders;
     s.pageOffsets = pageOffsets;
     s.lockedIds = lockedIds;
+    s.sourcePdfPath = sourcePdfPath;
     s.camX = offset.x();
     s.camY = offset.y();
     s.zoom = zoom;
@@ -714,6 +864,7 @@ void SlateCanvas::restoreState(const BoardState& state) {
     showPageBorders = state.showPageBorders;
     pageOffsets = state.pageOffsets;
     lockedIds = state.lockedIds;
+    sourcePdfPath = state.sourcePdfPath;
     offset = QPointF(state.camX, state.camY);
     zoom = std::clamp(state.zoom, 0.15, 6.0);
     selectedIds.clear();
@@ -1019,26 +1170,56 @@ void SlateCanvas::paintTaperedTrail(QPainter& p, const QVector<TrailPoint>& trai
     p.restore();
 }
 
-void SlateCanvas::paintSelectionOverlay(QPainter& p) const {
-    if (selectedIds.isEmpty()) return;
-    p.save();
+QRectF SlateCanvas::selectedBounds() const {
+    QRectF bounds;
+    bool first = true;
     for (const auto& it : items) {
         if (!it || !selectedIds.contains(it->id) || lockedIds.contains(it->id)) continue;
-        const QRectF wr = it->boundingRect();
-        const QRectF sr(worldToScreen(wr.topLeft()), worldToScreen(wr.bottomRight()));
-        p.setPen(QPen(theme_.accent, 1.8, Qt::DashLine));
-        p.setBrush(Qt::NoBrush);
-        p.drawRoundedRect(sr.adjusted(-4, -4, 4, 4), 6.0, 6.0);
+        const QRectF r = it->boundingRect();
+        if (r.isEmpty()) continue;
+        if (first) { bounds = r; first = false; }
+        else bounds = bounds.united(r);
+    }
+    return bounds;
+}
 
-        if (it->kind == BoardItem::Kind::Image && selectedIds.size() == 1) {
-            p.setPen(QPen(theme_.accent, 1.8));
-            p.setBrush(Qt::white);
-            const QPointF corners[4] = {sr.topLeft(), sr.topRight(), sr.bottomLeft(), sr.bottomRight()};
-            for (const auto& c : corners) {
-                p.drawEllipse(c, 6.0, 6.0);
-            }
+void SlateCanvas::paintSelectionOverlay(QPainter& p) const {
+    const QRectF wb = selectedBounds();
+    if (wb.isEmpty()) return;
+    p.save();
+    // Subtle per-item outline when multiple items are selected
+    if (selectedIds.size() > 1) {
+        QColor sub = theme_.accent;
+        sub.setAlpha(110);
+        p.setPen(QPen(sub, 1.0, Qt::DotLine));
+        p.setBrush(Qt::NoBrush);
+        for (const auto& it : items) {
+            if (!it || !selectedIds.contains(it->id) || lockedIds.contains(it->id)) continue;
+            const QRectF wr = it->boundingRect();
+            const QRectF sr(worldToScreen(wr.topLeft()), worldToScreen(wr.bottomRight()));
+            p.drawRoundedRect(sr.adjusted(-2, -2, 2, 2), 4.0, 4.0);
         }
     }
+
+    // Combined bounding box + 4 corner resize handles for ANY selection (strokes, shapes, notes, text, images, groups)
+    const QRectF sr = QRectF(worldToScreen(wb.topLeft()), worldToScreen(wb.bottomRight())).adjusted(-4, -4, 4, 4);
+    p.setPen(QPen(theme_.accent, 1.8, Qt::DashLine));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(sr, 6.0, 6.0);
+
+    p.setPen(QPen(theme_.accent, 1.8));
+    p.setBrush(Qt::white);
+    const QPointF corners[4] = {sr.topLeft(), sr.topRight(), sr.bottomLeft(), sr.bottomRight()};
+    for (const auto& c : corners) {
+        p.drawEllipse(c, 6.0, 6.0);
+    }
+    // 4 edge midpoint stretch handles (Top, Bottom, Left, Right)
+    const double cx = sr.center().x();
+    const double cy = sr.center().y();
+    p.drawRoundedRect(QRectF(cx - 8.0, sr.top() - 4.0, 16.0, 8.0), 3.0, 3.0);
+    p.drawRoundedRect(QRectF(cx - 8.0, sr.bottom() - 4.0, 16.0, 8.0), 3.0, 3.0);
+    p.drawRoundedRect(QRectF(sr.left() - 4.0, cy - 8.0, 8.0, 16.0), 3.0, 3.0);
+    p.drawRoundedRect(QRectF(sr.right() - 4.0, cy - 8.0, 8.0, 16.0), 3.0, 3.0);
     p.restore();
 }
 
@@ -1099,9 +1280,13 @@ void SlateCanvas::paintEvent(QPaintEvent*) {
         p.save();
         QColor fill = theme_.accent;
         fill.setAlpha(35);
-        p.setPen(QPen(theme_.accent, 1.3, Qt::DashLine));
+        p.setPen(QPen(theme_.accent, 1.5, Qt::DashLine));
         p.setBrush(fill);
-        p.drawRect(QRectF(marqueeStart_, marqueeEnd_).normalized());
+        if (selectMode == "lasso" && lassoPoints_.size() >= 2) {
+            p.drawPolygon(lassoPoints_);
+        } else {
+            p.drawRect(QRectF(marqueeStart_, marqueeEnd_).normalized());
+        }
         p.restore();
     }
 
@@ -1139,15 +1324,21 @@ std::shared_ptr<BoardItem> SlateCanvas::hitTest(const QPointF& worldPos, bool al
     return nullptr;
 }
 
-SlateCanvas::ResizeCorner SlateCanvas::hitTestImageHandle(const QPointF& screenPos, std::shared_ptr<BoardItem>& outItem) const {
-    auto img = singleSelectedImage();
-    if (!img) return ResizeCorner::None;
-    const QRectF sr(worldToScreen(img->boundingRect().topLeft()), worldToScreen(img->boundingRect().bottomRight()));
-    const double r = 13.0;
-    if (QLineF(screenPos, sr.topLeft()).length() <= r) { outItem = img; return ResizeCorner::TopLeft; }
-    if (QLineF(screenPos, sr.topRight()).length() <= r) { outItem = img; return ResizeCorner::TopRight; }
-    if (QLineF(screenPos, sr.bottomLeft()).length() <= r) { outItem = img; return ResizeCorner::BottomLeft; }
-    if (QLineF(screenPos, sr.bottomRight()).length() <= r) { outItem = img; return ResizeCorner::BottomRight; }
+SlateCanvas::ResizeCorner SlateCanvas::hitTestSelectionHandle(const QPointF& screenPos) const {
+    const QRectF wb = selectedBounds();
+    if (wb.isEmpty()) return ResizeCorner::None;
+    const QRectF sr = QRectF(worldToScreen(wb.topLeft()), worldToScreen(wb.bottomRight())).adjusted(-4, -4, 4, 4);
+    const double r = 14.0;
+    if (QLineF(screenPos, sr.topLeft()).length() <= r) return ResizeCorner::TopLeft;
+    if (QLineF(screenPos, sr.topRight()).length() <= r) return ResizeCorner::TopRight;
+    if (QLineF(screenPos, sr.bottomLeft()).length() <= r) return ResizeCorner::BottomLeft;
+    if (QLineF(screenPos, sr.bottomRight()).length() <= r) return ResizeCorner::BottomRight;
+    const double cx = sr.center().x();
+    const double cy = sr.center().y();
+    if (QLineF(screenPos, QPointF(cx, sr.top())).length() <= r) return ResizeCorner::Top;
+    if (QLineF(screenPos, QPointF(cx, sr.bottom())).length() <= r) return ResizeCorner::Bottom;
+    if (QLineF(screenPos, QPointF(sr.left(), cy)).length() <= r) return ResizeCorner::Left;
+    if (QLineF(screenPos, QPointF(sr.right(), cy)).length() <= r) return ResizeCorner::Right;
     return ResizeCorner::None;
 }
 
@@ -1167,7 +1358,254 @@ bool SlateCanvas::strokeHitsEraser(const BoardItem& it, const QPointF& worldPos,
     return false;
 }
 
+bool SlateCanvas::detectSnappedShape(const BoardItem& stroke, BoardItem& outShape) {
+    if (stroke.kind != BoardItem::Kind::Stroke || stroke.points.size() < 5) return false;
+    const auto& pts = stroke.points;
+    const QPointF first(pts.first().x, pts.first().y);
+    const QPointF last(pts.last().x, pts.last().y);
+
+    double minX = first.x(), maxX = first.x(), minY = first.y(), maxY = first.y();
+    double pathLen = 0.0;
+    for (int i = 0; i < pts.size(); ++i) {
+        minX = std::min(minX, pts[i].x);
+        maxX = std::max(maxX, pts[i].x);
+        minY = std::min(minY, pts[i].y);
+        maxY = std::max(maxY, pts[i].y);
+        if (i > 0) pathLen += std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+    }
+    const double w = maxX - minX;
+    const double h = maxY - minY;
+    const double diag = std::hypot(w, h);
+    if (diag < 35.0 || pathLen < 35.0) return false;
+
+    const double endDist = std::hypot(last.x() - first.x(), last.y() - first.y());
+
+    // 1) Straight line (works for both Pen & Highlighter!)
+    if (endDist >= 35.0 && pathLen <= endDist * 1.18) {
+        double maxDev = 0.0;
+        for (const auto& pt : pts) {
+            maxDev = std::max(maxDev, distPointToSegment(pt.x, pt.y, first.x(), first.y(), last.x(), last.y()));
+        }
+        if (maxDev <= std::max(10.0, endDist * 0.075)) {
+            outShape = BoardItem{};
+            outShape.kind = BoardItem::Kind::Shape;
+            outShape.shapeType = "line";
+            outShape.x1 = first.x();
+            outShape.y1 = first.y();
+            outShape.x2 = last.x();
+            outShape.y2 = last.y();
+            outShape.color = stroke.color;
+            outShape.width = stroke.width;
+            outShape.opacity = stroke.opacity;
+            outShape.style = stroke.style;
+            return true;
+        }
+    }
+
+    // Only recognize closed shapes for Pen / Rainbow (not Highlighter)
+    if (stroke.penType == "highlighter") return false;
+    if (std::min(w, h) < 28.0) return false;
+    if (endDist > std::max(36.0, diag * 0.30)) return false;
+
+    // Shoelace polygon area ratio relative to bounding box
+    double area2 = 0.0;
+    for (int i = 0; i < pts.size(); ++i) {
+        const auto& a = pts[i];
+        const auto& b = pts[(i + 1) % pts.size()];
+        area2 += (a.x * b.y - b.x * a.y);
+    }
+    const double polyArea = std::abs(area2) * 0.5;
+    const double bboxArea = std::max(1.0, w * h);
+    const double areaRatio = polyArea / bboxArea;
+
+    // Reject wild squiggles with low enclosed area
+    if (areaRatio < 0.34) return false;
+
+    const double cx = (minX + maxX) * 0.5;
+    const double cy = (minY + maxY) * 0.5;
+    const double rx = w * 0.5;
+    const double ry = h * 0.5;
+
+    // 2) Rectangle / Square (high edge adherence + high area fill ratio ~1.0)
+    int nearEdge = 0;
+    const double edgeTol = std::max(11.0, diag * 0.075);
+    for (const auto& pt : pts) {
+        const double d = std::min({std::abs(pt.x - minX), std::abs(pt.x - maxX),
+                                   std::abs(pt.y - minY), std::abs(pt.y - maxY)});
+        if (d <= edgeTol) ++nearEdge;
+    }
+    const double edgeFrac = static_cast<double>(nearEdge) / pts.size();
+    if (areaRatio >= 0.80 && edgeFrac >= 0.84) {
+        double x1 = minX, y1 = minY, x2 = maxX, y2 = maxY;
+        if (std::abs(w - h) / std::max(w, h) <= 0.18) {
+            const double side = (w + h) * 0.5;
+            x1 = cx - side * 0.5; y1 = cy - side * 0.5;
+            x2 = cx + side * 0.5; y2 = cy + side * 0.5;
+        }
+        outShape = BoardItem{};
+        outShape.kind = BoardItem::Kind::Shape;
+        outShape.shapeType = "rect";
+        outShape.x1 = x1; outShape.y1 = y1; outShape.x2 = x2; outShape.y2 = y2;
+        outShape.color = stroke.color; outShape.width = stroke.width;
+        outShape.opacity = stroke.opacity; outShape.style = stroke.style;
+        return true;
+    }
+
+    // 3) Triangle (area ratio near ~0.5, points hug the 3 canonical edges OR 3-corner hull)
+    if (areaRatio >= 0.36 && areaRatio <= 0.66) {
+        const QPointF tTop(cx, minY);
+        const QPointF tR(maxX, maxY);
+        const QPointF tL(minX, maxY);
+        int nearTri = 0;
+        const double triTol = std::max(14.0, diag * 0.10);
+        for (const auto& pt : pts) {
+            const double d = std::min({
+                distPointToSegment(pt.x, pt.y, tTop.x(), tTop.y(), tR.x(), tR.y()),
+                distPointToSegment(pt.x, pt.y, tR.x(), tR.y(), tL.x(), tL.y()),
+                distPointToSegment(pt.x, pt.y, tL.x(), tL.y(), tTop.x(), tTop.y())
+            });
+            if (d <= triTol) ++nearTri;
+        }
+        if (static_cast<double>(nearTri) / pts.size() >= 0.78) {
+            outShape = BoardItem{};
+            outShape.kind = BoardItem::Kind::Shape;
+            outShape.shapeType = "triangle";
+            outShape.x1 = minX; outShape.y1 = minY; outShape.x2 = maxX; outShape.y2 = maxY;
+            outShape.color = stroke.color; outShape.width = stroke.width;
+            outShape.opacity = stroke.opacity; outShape.style = stroke.style;
+            return true;
+        }
+    }
+
+    // 4) Circle / Ellipse (normalized radial distance near 1.0 with low variance)
+    double sumR = 0.0;
+    QVector<double> radii;
+    radii.reserve(pts.size());
+    for (const auto& pt : pts) {
+        const double nx = (pt.x - cx) / rx;
+        const double ny = (pt.y - cy) / ry;
+        const double rn = std::hypot(nx, ny);
+        radii.append(rn);
+        sumR += rn;
+    }
+    const double meanR = sumR / radii.size();
+    double varSum = 0.0;
+    for (double rn : radii) varSum += (rn - meanR) * (rn - meanR);
+    const double stdR = std::sqrt(varSum / radii.size());
+    if (meanR > 0.70 && (stdR / meanR) <= 0.16 && areaRatio >= 0.62 && areaRatio <= 0.88) {
+        double x1 = minX, y1 = minY, x2 = maxX, y2 = maxY;
+        if (std::abs(w - h) / std::max(w, h) <= 0.18) {
+            const double d = (w + h) * 0.5;
+            x1 = cx - d * 0.5; y1 = cy - d * 0.5;
+            x2 = cx + d * 0.5; y2 = cy + d * 0.5;
+        }
+        outShape = BoardItem{};
+        outShape.kind = BoardItem::Kind::Shape;
+        outShape.shapeType = "ellipse";
+        outShape.x1 = x1; outShape.y1 = y1; outShape.x2 = x2; outShape.y2 = y2;
+        outShape.color = stroke.color; outShape.width = stroke.width;
+        outShape.opacity = stroke.opacity; outShape.style = stroke.style;
+        return true;
+    }
+
+    return false;
+}
+
+void SlateCanvas::trySnapActiveStroke() {
+    if (!shapeSnap || !activeStroke_) return;
+    BoardItem snapped;
+    if (detectSnappedShape(*activeStroke_, snapped)) {
+        activeShape_ = std::make_shared<BoardItem>(snapped);
+        activeStroke_.reset();
+        update();
+    }
+}
+
+void SlateCanvas::applyPartialEraserAt(const QPointF& worldPos) {
+    bool anyChanged = false;
+    QVector<std::shared_ptr<BoardItem>> nextItems;
+    nextItems.reserve(items.size() + 4);
+
+    for (const auto& it : items) {
+        if (!it || lockedIds.contains(it->id)) {
+            nextItems.append(it);
+            continue;
+        }
+        if (it->kind != BoardItem::Kind::Stroke) {
+            const bool hit = it->boundingRect().adjusted(-eraserRadius * 0.5, -eraserRadius * 0.5,
+                                                         eraserRadius * 0.5, eraserRadius * 0.5).contains(worldPos);
+            if (hit) {
+                if (!eraseUndoPushed_) { pushUndo(); eraseUndoPushed_ = true; }
+                anyChanged = true;
+            } else {
+                nextItems.append(it);
+            }
+            continue;
+        }
+
+        const double hitR = eraserRadius + it->width * 0.4;
+        if (!strokeHitsEraser(*it, worldPos, eraserRadius)) {
+            nextItems.append(it);
+            continue;
+        }
+
+        if (!eraseUndoPushed_) { pushUndo(); eraseUndoPushed_ = true; }
+        anyChanged = true;
+
+        // Densify any long segments that cross the eraser circle so sparse lines split cleanly
+        QVector<StrokePoint> densePts;
+        densePts.reserve(it->points.size() * 2);
+        for (int i = 0; i < it->points.size(); ++i) {
+            if (i > 0) {
+                const auto& a = it->points[i - 1];
+                const auto& b = it->points[i];
+                const double segLen = std::hypot(b.x - a.x, b.y - a.y);
+                const double step = std::max(4.0, hitR * 0.45);
+                if (segLen > step && distPointToSegment(worldPos.x(), worldPos.y(), a.x, a.y, b.x, b.y) <= hitR) {
+                    const int subs = static_cast<int>(std::ceil(segLen / step));
+                    for (int s = 1; s < subs; ++s) {
+                        const double t = static_cast<double>(s) / subs;
+                        densePts.append({a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+                                         a.pressure + (b.pressure - a.pressure) * t});
+                    }
+                }
+            }
+            densePts.append(it->points[i]);
+        }
+
+        QVector<StrokePoint> currentRun;
+        bool reusedOriginalId = false;
+        auto flushRun = [&]() {
+            if (currentRun.size() >= 2) {
+                auto part = it->clone();
+                if (reusedOriginalId) part->id = newId();
+                reusedOriginalId = true;
+                part->points = currentRun;
+                nextItems.append(part);
+            }
+            currentRun.clear();
+        };
+
+        for (const auto& pt : densePts) {
+            const bool inside = std::hypot(pt.x - worldPos.x(), pt.y - worldPos.y()) <= hitR;
+            if (inside) flushRun();
+            else currentRun.append(pt);
+        }
+        flushRun();
+    }
+
+    if (anyChanged) {
+        items = std::move(nextItems);
+        emit boardModified();
+        update();
+    }
+}
+
 void SlateCanvas::applyEraserAt(const QPointF& worldPos) {
+    if (eraserMode == "partial") {
+        applyPartialEraserAt(worldPos);
+        return;
+    }
     if (!eraserFadePreview) {
         QSet<QString> toDelete;
         for (const auto& it : items) {
@@ -1257,6 +1695,7 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
     }
     if (et == "eraser") {
         eraseInProgress_ = true;
+        eraseUndoPushed_ = false;
         erasePendingIds_.clear();
         eraserTrail_.append({screenPos, clock_.elapsed(), true});
         if (!trailTimer_.isActive()) trailTimer_.start();
@@ -1287,6 +1726,8 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
             activeStroke_->style = strokeStyle;
         }
         activeStroke_->points.append({worldPos.x(), worldPos.y(), pressure});
+        snapAnchorScreen_ = screenPos;
+        if (shapeSnap) snapTimer_.start();
         update();
         return;
     }
@@ -1347,14 +1788,28 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         return;
     }
 
-    // Select tool: check resize handle first
-    std::shared_ptr<BoardItem> handleImg;
-    const auto corner = hitTestImageHandle(screenPos, handleImg);
-    if (corner != ResizeCorner::None && handleImg) {
-        resizingImage_ = handleImg;
+    // Select tool: check corner resize handles for ANY selection (single or group) first
+    const auto corner = hitTestSelectionHandle(screenPos);
+    if (corner != ResizeCorner::None) {
+        resizingSelection_ = true;
         resizeCorner_ = corner;
-        resizeStartRect_ = handleImg->boundingRect();
+        resizeStartRect_ = selectedBounds();
+        resizeStartItems_.clear();
+        for (const auto& it : items) {
+            if (it && selectedIds.contains(it->id) && !lockedIds.contains(it->id)) {
+                resizeStartItems_.append({it->id, it->clone()});
+            }
+        }
         resizeUndoPushed_ = false;
+        return;
+    }
+
+    // Move directly when dragging anywhere inside the existing selection box (great for hollow shapes & groups!)
+    const QRectF selBox = selectedBounds();
+    if (!selBox.isEmpty() && selBox.adjusted(-8, -8, 8, 8).contains(worldPos)) {
+        draggingSelection_ = true;
+        dragLastWorld_ = worldPos;
+        dragUndoPushed_ = false;
         return;
     }
 
@@ -1373,6 +1828,8 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         marqueeActive_ = true;
         marqueeStart_ = screenPos;
         marqueeEnd_ = screenPos;
+        lassoPoints_.clear();
+        if (selectMode == "lasso") lassoPoints_.append(screenPos);
     }
     update();
 }
@@ -1387,32 +1844,100 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
         scrollBy(delta.x(), delta.y());
         return;
     }
-    if (resizingImage_ && resizeCorner_ != ResizeCorner::None) {
+    if (resizingSelection_ && resizeCorner_ != ResizeCorner::None && !resizeStartItems_.isEmpty()) {
         if (!resizeUndoPushed_) { pushUndo(); resizeUndoPushed_ = true; }
-        QRectF r = resizeStartRect_;
-        const double aspect = resizeStartRect_.height() > 1e-3 ? resizeStartRect_.width() / resizeStartRect_.height() : 1.0;
+        const QRectF r0 = resizeStartRect_;
+        const double w0 = std::max(1.0, r0.width());
+        const double h0 = std::max(1.0, r0.height());
+        const double aspect = w0 / h0;
         const bool freeResize = mods.testFlag(Qt::ShiftModifier);
+
+        QRectF r = r0;
+        QPointF anchor;
         if (resizeCorner_ == ResizeCorner::BottomRight) {
-            double nw = std::max(36.0, worldPos.x() - r.left());
-            double nh = freeResize ? std::max(36.0, worldPos.y() - r.top()) : nw / aspect;
+            anchor = r0.topLeft();
+            double nw = std::max(18.0, worldPos.x() - r0.left());
+            double nh = freeResize ? std::max(18.0, worldPos.y() - r0.top()) : nw / aspect;
             r.setWidth(nw); r.setHeight(nh);
         } else if (resizeCorner_ == ResizeCorner::BottomLeft) {
-            double nw = std::max(36.0, r.right() - worldPos.x());
-            double nh = freeResize ? std::max(36.0, worldPos.y() - r.top()) : nw / aspect;
-            r.setLeft(r.right() - nw); r.setHeight(nh);
+            anchor = r0.topRight();
+            double nw = std::max(18.0, r0.right() - worldPos.x());
+            double nh = freeResize ? std::max(18.0, worldPos.y() - r0.top()) : nw / aspect;
+            r.setLeft(r0.right() - nw); r.setHeight(nh);
         } else if (resizeCorner_ == ResizeCorner::TopRight) {
-            double nw = std::max(36.0, worldPos.x() - r.left());
-            double nh = freeResize ? std::max(36.0, r.bottom() - worldPos.y()) : nw / aspect;
-            r.setWidth(nw); r.setTop(r.bottom() - nh);
+            anchor = r0.bottomLeft();
+            double nw = std::max(18.0, worldPos.x() - r0.left());
+            double nh = freeResize ? std::max(18.0, r0.bottom() - worldPos.y()) : nw / aspect;
+            r.setWidth(nw); r.setTop(r0.bottom() - nh);
         } else if (resizeCorner_ == ResizeCorner::TopLeft) {
-            double nw = std::max(36.0, r.right() - worldPos.x());
-            double nh = freeResize ? std::max(36.0, r.bottom() - worldPos.y()) : nw / aspect;
-            r.setLeft(r.right() - nw); r.setTop(r.bottom() - nh);
+            anchor = r0.bottomRight();
+            double nw = std::max(18.0, r0.right() - worldPos.x());
+            double nh = freeResize ? std::max(18.0, r0.bottom() - worldPos.y()) : nw / aspect;
+            r.setLeft(r0.right() - nw); r.setTop(r0.bottom() - nh);
+        } else if (resizeCorner_ == ResizeCorner::Top) {
+            anchor = QPointF(r0.center().x(), r0.bottom());
+            double nh = std::max(18.0, r0.bottom() - worldPos.y());
+            r.setTop(r0.bottom() - nh);
+        } else if (resizeCorner_ == ResizeCorner::Bottom) {
+            anchor = QPointF(r0.center().x(), r0.top());
+            double nh = std::max(18.0, worldPos.y() - r0.top());
+            r.setHeight(nh);
+        } else if (resizeCorner_ == ResizeCorner::Left) {
+            anchor = QPointF(r0.right(), r0.center().y());
+            double nw = std::max(18.0, r0.right() - worldPos.x());
+            r.setLeft(r0.right() - nw);
+        } else if (resizeCorner_ == ResizeCorner::Right) {
+            anchor = QPointF(r0.left(), r0.center().y());
+            double nw = std::max(18.0, worldPos.x() - r0.left());
+            r.setWidth(nw);
         }
-        resizingImage_->x = r.x();
-        resizingImage_->y = r.y();
-        resizingImage_->w = r.width();
-        resizingImage_->h = r.height();
+
+        const double sx = std::max(0.05, r.width() / w0);
+        const double sy = std::max(0.05, r.height() / h0);
+        const double sAvg = (sx + sy) * 0.5;
+        auto scaleX = [&](double x) { return anchor.x() + (x - anchor.x()) * sx; };
+        auto scaleY = [&](double y) { return anchor.y() + (y - anchor.y()) * sy; };
+
+        for (const auto& pair : resizeStartItems_) {
+            const auto& orig = pair.second;
+            for (const auto& it : items) {
+                if (!it || it->id != pair.first) continue;
+                switch (it->kind) {
+                    case BoardItem::Kind::Stroke:
+                        it->points.resize(orig->points.size());
+                        for (int i = 0; i < orig->points.size(); ++i) {
+                            it->points[i].x = scaleX(orig->points[i].x);
+                            it->points[i].y = scaleY(orig->points[i].y);
+                            it->points[i].pressure = orig->points[i].pressure;
+                        }
+                        it->width = std::max(0.8, orig->width * sAvg);
+                        break;
+                    case BoardItem::Kind::Shape:
+                        it->x1 = scaleX(orig->x1); it->y1 = scaleY(orig->y1);
+                        it->x2 = scaleX(orig->x2); it->y2 = scaleY(orig->y2);
+                        it->width = std::max(0.8, orig->width * sAvg);
+                        break;
+                    case BoardItem::Kind::Note:
+                    case BoardItem::Kind::Image: {
+                        const double nx1 = scaleX(orig->x);
+                        const double ny1 = scaleY(orig->y);
+                        const double nx2 = scaleX(orig->x + orig->w);
+                        const double ny2 = scaleY(orig->y + orig->h);
+                        it->x = std::min(nx1, nx2);
+                        it->y = std::min(ny1, ny2);
+                        it->w = std::max(18.0, std::abs(nx2 - nx1));
+                        it->h = std::max(18.0, std::abs(ny2 - ny1));
+                        break;
+                    }
+                    case BoardItem::Kind::Text:
+                        it->x = scaleX(orig->x);
+                        it->y = scaleY(orig->y);
+                        it->fontSize = std::clamp(qRound(orig->fontSize * sAvg), 8, 180);
+                        break;
+                }
+                break;
+            }
+        }
         emit boardModified();
         update();
         return;
@@ -1432,6 +1957,7 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
     }
     if (marqueeActive_) {
         marqueeEnd_ = screenPos;
+        if (selectMode == "lasso") lassoPoints_.append(screenPos);
         update();
         return;
     }
@@ -1455,6 +1981,10 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
             }
         }
         activeStroke_->points.append({worldPos.x(), worldPos.y(), pressure});
+        if (shapeSnap && QLineF(screenPos, snapAnchorScreen_).length() > 4.5) {
+            snapAnchorScreen_ = screenPos;
+            snapTimer_.start();
+        }
         maybeExpandContinuousPages(worldPos.y());
         update();
         return;
@@ -1490,16 +2020,65 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
 
 void SlateCanvas::handleRelease(const QPointF&) {
     if (panning_) { panning_ = false; updateToolCursor(); return; }
-    if (resizingImage_) { resizingImage_.reset(); resizeCorner_ = ResizeCorner::None; updateToolCursor(); return; }
+    if (resizingSelection_) { resizingSelection_ = false; resizeCorner_ = ResizeCorner::None; resizeStartItems_.clear(); updateToolCursor(); return; }
     if (draggingSelection_) { draggingSelection_ = false; updateToolCursor(); return; }
     if (marqueeActive_) {
         marqueeActive_ = false;
-        const QRectF sr = QRectF(marqueeStart_, marqueeEnd_).normalized();
-        const QRectF wr(screenToWorld(sr.topLeft()), screenToWorld(sr.bottomRight()));
         selectedIds.clear();
-        for (const auto& it : items) {
-            if (it && !lockedIds.contains(it->id) && it->boundingRect().intersects(wr)) {
-                selectedIds.insert(it->id);
+        constexpr double kMinCoverage = 0.80;
+        if (selectMode == "lasso" && lassoPoints_.size() >= 3) {
+            QPolygonF worldPoly;
+            worldPoly.reserve(lassoPoints_.size());
+            for (const auto& sp : lassoPoints_) worldPoly.append(screenToWorld(sp));
+            for (const auto& it : items) {
+                if (!it || lockedIds.contains(it->id)) continue;
+                bool matched = false;
+                if (it->kind == BoardItem::Kind::Stroke && !it->points.isEmpty()) {
+                    int insideCount = 0;
+                    for (const auto& pt : it->points) {
+                        if (worldPoly.containsPoint(QPointF(pt.x, pt.y), Qt::OddEvenFill)) ++insideCount;
+                    }
+                    matched = (static_cast<double>(insideCount) / it->points.size()) >= kMinCoverage;
+                } else {
+                    const QRectF br = it->boundingRect();
+                    if (!br.isEmpty()) {
+                        int insideCount = 0;
+                        constexpr int kGrid = 5;
+                        for (int gy = 0; gy < kGrid; ++gy) {
+                            const double y = br.top() + (gy + 0.5) * br.height() / kGrid;
+                            for (int gx = 0; gx < kGrid; ++gx) {
+                                const double x = br.left() + (gx + 0.5) * br.width() / kGrid;
+                                if (worldPoly.containsPoint(QPointF(x, y), Qt::OddEvenFill)) ++insideCount;
+                            }
+                        }
+                        matched = (static_cast<double>(insideCount) / (kGrid * kGrid)) >= kMinCoverage;
+                    }
+                }
+                if (matched) selectedIds.insert(it->id);
+            }
+            lassoPoints_.clear();
+        } else {
+            const QRectF sr = QRectF(marqueeStart_, marqueeEnd_).normalized();
+            const QRectF wr(screenToWorld(sr.topLeft()), screenToWorld(sr.bottomRight()));
+            for (const auto& it : items) {
+                if (!it || lockedIds.contains(it->id)) continue;
+                bool matched = false;
+                if (it->kind == BoardItem::Kind::Stroke && !it->points.isEmpty()) {
+                    int insideCount = 0;
+                    for (const auto& pt : it->points) {
+                        if (wr.contains(QPointF(pt.x, pt.y))) ++insideCount;
+                    }
+                    matched = (static_cast<double>(insideCount) / it->points.size()) >= kMinCoverage;
+                } else {
+                    const QRectF br = it->boundingRect();
+                    const double area = br.width() * br.height();
+                    if (area > 0.0) {
+                        const QRectF inter = br.intersected(wr);
+                        const double interArea = inter.isEmpty() ? 0.0 : (inter.width() * inter.height());
+                        matched = (interArea / area) >= kMinCoverage;
+                    }
+                }
+                if (matched) selectedIds.insert(it->id);
             }
         }
         emit selectionChanged(static_cast<int>(selectedIds.size()));
@@ -1507,6 +2086,7 @@ void SlateCanvas::handleRelease(const QPointF&) {
         return;
     }
     if (activeStroke_) {
+        snapTimer_.stop();
         if (activeStroke_->points.size() >= 2) {
             pushUndo();
             items.append(activeStroke_);
@@ -1549,10 +2129,10 @@ void SlateCanvas::tabletEvent(QTabletEvent* event) {
     const QString nextTemp = middleHeld ? "pan" : (eraserTip ? "eraser" : "");
     if (nextTemp != tempTool_) {
         tempTool_ = nextTemp;
-        updateToolCursor();
+        updateToolCursor(true);
         emit temporaryToolChanged(tempTool_);
     } else if (cursorDirty_) {
-        updateToolCursor();
+        updateToolCursor(true);
     }
 
     const QPointF sp = event->position();
@@ -1578,12 +2158,13 @@ void SlateCanvas::tabletEvent(QTabletEvent* event) {
 
 void SlateCanvas::mousePressEvent(QMouseEvent* event) {
     if (tabletActive_) return;
+    if (cursorDirty_) updateToolCursor(true);
     handlePress(event->position(), event->buttons(), event->modifiers(), 0.7, false);
 }
 
 void SlateCanvas::mouseMoveEvent(QMouseEvent* event) {
     if (tabletActive_) return;
-    if (cursorDirty_) updateToolCursor();
+    if (cursorDirty_) updateToolCursor(true);
     showEraserCursor_ = (effectiveTool() == "eraser");
     handleMove(event->position(), event->buttons(), event->modifiers(), 0.7, false);
 }
@@ -1636,12 +2217,17 @@ void SlateCanvas::keyReleaseEvent(QKeyEvent* event) {
 }
 
 void SlateCanvas::enterEvent(QEnterEvent* event) {
-    updateToolCursor();
+    updateToolCursor(true);
     QWidget::enterEvent(event);
 }
 
+void SlateCanvas::leaveEvent(QEvent* event) {
+    cursorDirty_ = true;
+    QWidget::leaveEvent(event);
+}
+
 void SlateCanvas::focusInEvent(QFocusEvent* event) {
-    updateToolCursor();
+    updateToolCursor(true);
     QWidget::focusInEvent(event);
 }
 

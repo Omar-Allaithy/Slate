@@ -68,6 +68,7 @@ private:
     void buildBgPopover();
     void rebuildBgPopoverContent();
     void buildImageBar();
+    void rebuildImageBar();
     void buildZoomBar();
     void showMenu();
     void syncToolButtons();
