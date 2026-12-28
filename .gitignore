@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.so
+dist/
+build/
+*.tar.gz
+*.pkg.tar.zst
+*.AppImage
+pkg/
+src/
+.pytest_cache/

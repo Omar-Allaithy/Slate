@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Slate
+GenericName=Infinite Whiteboard
+Comment=Modern infinite whiteboard and PDF annotator
+Exec=slate %f
+Icon=slate-whiteboard
+Categories=Graphics;Office;Education;
+Terminal=false
+StartupWMClass=slate-whiteboard

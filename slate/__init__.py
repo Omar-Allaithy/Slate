@@ -1,0 +1,1 @@
+"""Slate — Modern Infinite Whiteboard."""

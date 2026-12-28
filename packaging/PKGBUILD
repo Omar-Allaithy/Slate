@@ -1,0 +1,29 @@
+# Maintainer: Quantarch
+pkgname=slate-whiteboard
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Modern infinite whiteboard and PDF annotator inspired by Microsoft Whiteboard, Excalidraw, and Rnote"
+arch=('any')
+url="https://local/slate-whiteboard"
+license=('GPL-3.0-or-later')
+depends=('python' 'python-pyqt6' 'poppler')
+source=("slate-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+    cd "$srcdir/slate-${pkgver}"
+    install -dm755 "$pkgdir/usr/lib/slate-whiteboard"
+    cp -r slate "$pkgdir/usr/lib/slate-whiteboard/"
+
+    install -dm755 "$pkgdir/usr/bin"
+    cat > "$pkgdir/usr/bin/slate" <<'EOF'
+#!/usr/bin/env bash
+export PYTHONPATH="/usr/lib/slate-whiteboard${PYTHONPATH:+:$PYTHONPATH}"
+exec python3 -m slate.main "$@"
+EOF
+    chmod 755 "$pkgdir/usr/bin/slate"
+
+    install -Dm644 packaging/slate-whiteboard.desktop "$pkgdir/usr/share/applications/slate-whiteboard.desktop"
+    install -Dm644 packaging/slate-whiteboard.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/slate-whiteboard.svg"
+    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+}
