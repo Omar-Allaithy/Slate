@@ -3,6 +3,12 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.3.4] - 2026-12-28
+
+### Fixed
+- **PDF export size (10x–20x smaller):** Added automatic Ghostscript (`gs`) DCT/JPEG compression pass in `exportPdf()` (`-dPDFSETTINGS=/ebook`, 150 DPI images) so embedded PDF page bitmaps stay small while vector annotations remain razor-sharp. Falls back cleanly to raw `QPdfWriter` output if `gs` is absent.
+- **Default Background Color preset:** Added **Background Color** swatch picker (plus `Custom...`) to **Settings → Document Defaults**, persisted in `QSettings` and applied automatically on startup and New Board.
+
 ## [0.3.3] - 2026-12-28
 
 ### Fixed

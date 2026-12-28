@@ -196,6 +196,7 @@ void SlateMainWindow::loadPrefs() {
     prefs["default_pattern"] = qs.value("default_pattern", "dots");
     prefs["default_grid_spacing"] = qs.value("default_grid_spacing", 32);
     prefs["default_grid_opacity"] = qs.value("default_grid_opacity", 0.22);
+    if (qs.contains("default_bg_color")) prefs["default_bg_color"] = qs.value("default_bg_color");
     prefs["show_page_borders"] = qs.value("show_page_borders", true);
     prefs["default_pen_color"] = qs.value("default_pen_color", "#F8FAFC");
     prefs["default_highlighter_color"] = qs.value("default_highlighter_color", "#FDE047");
@@ -218,6 +219,12 @@ void SlateMainWindow::applyDocDefaultsToCanvas() {
     canvas->bgPattern = prefs.value("default_pattern", "dots").toString();
     canvas->gridSpacing = prefs.value("default_grid_spacing", 32).toInt();
     canvas->gridOpacity = prefs.value("default_grid_opacity", 0.22).toDouble();
+    if (prefs.contains("default_bg_color")) {
+        const QColor c(prefs.value("default_bg_color").toString());
+        if (c.isValid()) canvas->bgColor = c;
+    } else {
+        canvas->bgColor = theme.defaultCanvasBg;
+    }
     canvas->showPageBorders = prefs.value("show_page_borders", true).toBool();
     canvas->highlighterColor = prefs.value("default_highlighter_color", "#FDE047").toString();
     canvas->strokeColor = prefs.value("default_pen_color", theme.isDark ? "#F8FAFC" : "#0F172A").toString();

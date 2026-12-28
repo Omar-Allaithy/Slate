@@ -125,6 +125,45 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     patCombo->setCurrentIndex(patIdx);
     docForm->addRow("Default Pattern", patCombo);
 
+    auto* bgRow = new QHBoxLayout();
+    bgRow->setSpacing(8);
+    const QString defaultBgFallback = theme_.defaultCanvasBg.name();
+    auto* chosenBg = new QString(prefs_.value("default_bg_color", defaultBgFallback).toString());
+    auto* bgBtns = new QVector<std::pair<QString, QPushButton*>>();
+    auto refreshBgBtns = [bgBtns, chosenBg, this]() {
+        for (const auto& pair : *bgBtns) {
+            const bool sel = pair.first.compare(*chosenBg, Qt::CaseInsensitive) == 0;
+            const QString offRing = theme_.isDark ? "rgba(255,255,255,80)" : "rgba(15,23,42,75)";
+            pair.second->setStyleSheet(QString("QPushButton { background: %1; border-radius: 14px; border: %2px solid %3; min-height: 0; padding: 0; }")
+                                           .arg(pair.first, sel ? "2" : "1", sel ? theme_.accent.name() : offRing));
+        }
+    };
+    const auto& bgList = theme_.isDark ? bgPresetsDark() : bgPresetsLight();
+    for (const auto& pair : bgList) {
+        auto* btn = new QPushButton();
+        btn->setFixedSize(28, 28);
+        btn->setToolTip(pair.first);
+        btn->setCursor(Qt::PointingHandCursor);
+        bgBtns->append({pair.second, btn});
+        connect(btn, &QPushButton::clicked, this, [chosenBg, hex = pair.second, refreshBgBtns]() {
+            *chosenBg = hex;
+            refreshBgBtns();
+        });
+        bgRow->addWidget(btn);
+    }
+    refreshBgBtns();
+    auto* customBg = new QPushButton("Custom...");
+    connect(customBg, &QPushButton::clicked, this, [this, chosenBg, refreshBgBtns]() {
+        const QColor c = QColorDialog::getColor(QColor(*chosenBg), this, "Pick Default Background Color");
+        if (c.isValid()) {
+            *chosenBg = c.name();
+            refreshBgBtns();
+        }
+    });
+    bgRow->addWidget(customBg);
+    bgRow->addStretch();
+    docForm->addRow("Background Color", bgRow);
+
     auto* spacingLbl = new QLabel(QString("Grid Spacing (%1 px)").arg(prefs_.value("default_grid_spacing", 32).toInt()));
     auto* spacingSlider = new QSlider(Qt::Horizontal);
     spacingSlider->setMinimumWidth(240);
@@ -329,6 +368,7 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
         prefs_["default_pattern"] = patCombo->currentData().toString();
         prefs_["default_grid_spacing"] = spacingSlider->value();
         prefs_["default_grid_opacity"] = opSlider->value() / 100.0;
+        prefs_["default_bg_color"] = *chosenBg;
         prefs_["show_page_borders"] = bordersCheck->isChecked();
         prefs_["theme"] = themeCombo->currentData().toString();
         prefs_["toolbar_pos"] = dockPos->currentData().toString();
@@ -336,13 +376,17 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
         prefs_["accent_color"] = *chosenAccent;
         prefs_["pen_palette"] = *penPalette;
         prefs_["highlighter_palette"] = *hlPalette;
+        delete chosenBg;
+        delete bgBtns;
         delete chosenAccent;
         delete accentBtns;
         delete penPalette;
         delete hlPalette;
         accept();
     });
-    connect(this, &QDialog::rejected, this, [chosenAccent, accentBtns, penPalette, hlPalette]() {
+    connect(this, &QDialog::rejected, this, [chosenBg, bgBtns, chosenAccent, accentBtns, penPalette, hlPalette]() {
+        delete chosenBg;
+        delete bgBtns;
         delete chosenAccent;
         delete accentBtns;
         delete penPalette;

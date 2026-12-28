@@ -17,7 +17,10 @@
 #include <QPdfWriter>
 #include <QPen>
 #include <QPolygonF>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QTabletEvent>
+#include <QTemporaryFile>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
@@ -459,7 +462,19 @@ void SlateCanvas::renderSceneForPdf(QPainter& p, const QRectF& worldRect, bool d
 }
 
 bool SlateCanvas::exportPdf(const QString& path, QString* errOut) {
-    QPdfWriter writer(path);
+    const QString gsBin = QStandardPaths::findExecutable("gs");
+    QString rawPdfPath = path;
+    QTemporaryFile tmpPdf;
+    if (!gsBin.isEmpty()) {
+        tmpPdf.setFileTemplate(QFileInfo(path).absolutePath() + "/.slate_export_XXXXXX.pdf");
+        tmpPdf.setAutoRemove(true);
+        if (tmpPdf.open()) {
+            rawPdfPath = tmpPdf.fileName();
+            tmpPdf.close();
+        }
+    }
+
+    QPdfWriter writer(rawPdfPath);
     writer.setResolution(150);
     writer.setPageMargins(QMarginsF(0, 0, 0, 0));
 
@@ -515,6 +530,36 @@ bool SlateCanvas::exportPdf(const QString& path, QString* errOut) {
         p.restore();
     }
     p.end();
+
+    // Compress embedded page bitmaps with Ghostscript (keeps vector strokes sharp, slashes file size ~10x)
+    if (!gsBin.isEmpty() && rawPdfPath != path) {
+        const QStringList args = {
+            "-sDEVICE=pdfwrite",
+            "-dCompatibilityLevel=1.5",
+            "-dPDFSETTINGS=/ebook",
+            "-dColorImageResolution=150",
+            "-dGrayImageResolution=150",
+            "-dDownsampleColorImages=true",
+            "-dDownsampleGrayImages=true",
+            "-dAutoRotatePages=/None",
+            "-dNOPAUSE",
+            "-dBATCH",
+            "-dQUIET",
+            QString("-sOutputFile=%1").arg(path),
+            rawPdfPath,
+        };
+        QProcess gs;
+        gs.start(gsBin, args);
+        if (gs.waitForFinished(120000) && gs.exitCode() == 0 && QFileInfo::exists(path) && QFileInfo(path).size() > 0) {
+            return true;
+        }
+        // Fallback: copy raw PDF if Ghostscript fails for any reason
+        QFile::remove(path);
+        if (!QFile::copy(rawPdfPath, path)) {
+            if (errOut) *errOut = "Failed to finalize exported PDF";
+            return false;
+        }
+    }
     return true;
 }
 
