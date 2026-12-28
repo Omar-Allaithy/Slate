@@ -1,29 +1,21 @@
-# Maintainer: Quantarch
+# Maintainer: Omar Allaithy <https://github.com/Omar-Allaithy/Slate>
 pkgname=slate-whiteboard
-pkgver=1.0.0
+pkgver=0.3.0
 pkgrel=1
-pkgdesc="Modern infinite whiteboard and PDF annotator inspired by Microsoft Whiteboard, Excalidraw, and Rnote"
-arch=('any')
-url="https://local/slate-whiteboard"
+pkgdesc="Native C++20/Qt6 infinite whiteboard & PDF annotator inspired by Microsoft Whiteboard, Excalidraw, and Rnote"
+arch=('x86_64')
+url="https://github.com/Omar-Allaithy/Slate"
 license=('GPL-3.0-or-later')
-depends=('python' 'python-pyqt6' 'poppler')
-source=("slate-${pkgver}.tar.gz")
-sha256sums=('SKIP')
+depends=('qt6-base' 'qt6-svg' 'qt6-webengine' 'zlib')
+makedepends=('cmake' 'ninja' 'gcc')
+source=()
+
+build() {
+    local root="${SLATE_SRC:-$startdir/..}"
+    cmake -B "$srcdir/build" -S "$root" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build "$srcdir/build" -j"$(nproc)"
+}
 
 package() {
-    cd "$srcdir/slate-${pkgver}"
-    install -dm755 "$pkgdir/usr/lib/slate-whiteboard"
-    cp -r slate "$pkgdir/usr/lib/slate-whiteboard/"
-
-    install -dm755 "$pkgdir/usr/bin"
-    cat > "$pkgdir/usr/bin/slate" <<'EOF'
-#!/usr/bin/env bash
-export PYTHONPATH="/usr/lib/slate-whiteboard${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 -m slate.main "$@"
-EOF
-    chmod 755 "$pkgdir/usr/bin/slate"
-
-    install -Dm644 packaging/slate-whiteboard.desktop "$pkgdir/usr/share/applications/slate-whiteboard.desktop"
-    install -Dm644 packaging/slate-whiteboard.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/slate-whiteboard.svg"
-    install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+    DESTDIR="$pkgdir" cmake --install "$srcdir/build"
 }
