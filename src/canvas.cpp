@@ -310,6 +310,7 @@ void SlateCanvas::setZoom(double newZoom, const QPointF* anchorScreen) {
     offset = QPointF(anchor.x() - worldBefore.x() * zoom, anchor.y() - worldBefore.y() * zoom);
     updateToolCursor();
     syncInlineEditorGeometry();
+    updateCurrentPageFromScroll();
     emit zoomChanged(zoom);
     emit scrollChanged();
     update();

@@ -16,6 +16,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -925,6 +926,21 @@ private slots:
         QVERIFY(c2.deletePdfPage(0));
         QCOMPARE(c2.pdfPageItems().size(), 1);
         QVERIFY(!c2.deletePdfPage(0));
+
+        // Scrollbar drag updates Page HUD label in MainWindow!
+        win.canvas->jumpToPage(0);
+        QTest::qWait(15);
+        auto* sb = win.findChild<QScrollBar*>();
+        QVERIFY(sb != nullptr);
+        sb->setValue(950);
+        QTest::qWait(20);
+        QVERIFY2(win.canvas->currentPageIdx == 2,
+                 qPrintable(QString("Expected page 2 after scrollbar drag, got %1").arg(win.canvas->currentPageIdx)));
+        bool hudUpdated = false;
+        for (auto* lbl : win.findChildren<QLabel*>()) {
+            if (lbl->isVisible() && lbl->text() == "3 / 3") { hudUpdated = true; break; }
+        }
+        QVERIFY2(hudUpdated, "Page HUD label must follow right scrollbar to 3 / 3");
     }
 };
 

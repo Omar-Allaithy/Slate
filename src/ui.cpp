@@ -163,8 +163,10 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
         } else {
             totalH = canvas->getPageRects().last().bottom() + 200.0;
         }
-        canvas->offset.setY(86.0 - (val / 1000.0) * totalH * canvas->zoom);
-        canvas->update();
+        const double targetY = 86.0 - (val / 1000.0) * totalH * canvas->zoom;
+        syncingScroll_ = true;
+        canvas->scrollBy(0.0, targetY - canvas->offset.y());
+        syncingScroll_ = false;
     });
 
     // Shortcuts

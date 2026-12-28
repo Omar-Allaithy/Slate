@@ -3,6 +3,11 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.1] - 2026-12-29
+
+### Fixed
+- **Scrollbar & Zoom Page HUD Sync:** Dragging the right vertical scrollbar or zooming now updates `currentPageIdx`, the bottom-left `Page X / N` counter, and the **Document & Background** page indicator in real time.
+
 ## [0.5.0] - 2026-12-29
 
 ### Added
