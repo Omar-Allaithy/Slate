@@ -11,6 +11,7 @@ class QLabel;
 class QPropertyAnimation;
 class QPushButton;
 class QScrollBar;
+class QShortcut;
 class QSlider;
 class QToolButton;
 
@@ -70,9 +71,12 @@ private:
     void buildImageBar();
     void rebuildImageBar();
     void buildZoomBar();
+    void buildProgressPill();
     void showMenu();
     void syncToolButtons();
     void syncScrollBar();
+    void selectPaletteColorIndex(int idx);
+    void updatePageHud(int cur, int total);
 
     // Actions
     void actionNewBoard();
@@ -101,14 +105,21 @@ private:
     FloatingCard* bgPopover_ = nullptr;
     FloatingCard* imageBar_ = nullptr;
     FloatingCard* zoomPill_ = nullptr;
+    FloatingCard* progressPill_ = nullptr;
+    QLabel* progressLbl_ = nullptr;
     QScrollBar* vScroll_ = nullptr;
     QLabel* zoomLbl_ = nullptr;
+    QWidget* pageSep_ = nullptr;
+    QToolButton* pagePrevBtn_ = nullptr;
+    QLabel* pageHudLbl_ = nullptr;
+    QToolButton* pageNextBtn_ = nullptr;
     QSlider* imgOpacitySlider_ = nullptr;
     QLabel* imgOpacityLbl_ = nullptr;
     QToolButton* themeBtn_ = nullptr;
     QToolButton* bgBtn_ = nullptr;
     QPropertyAnimation* drawerAnim_ = nullptr;
     QMap<QString, QToolButton*> toolButtons_;
+    QVector<QShortcut*> canvasShortcuts_;
     bool syncingScroll_ = false;
 };
 

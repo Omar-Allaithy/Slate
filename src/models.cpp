@@ -1,12 +1,15 @@
 #include "models.h"
 
 #include <QBuffer>
+#include <QDataStream>
 #include <QFile>
 #include <QFontMetricsF>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QUuid>
+#include <QtEndian>
 #include <algorithm>
 #include <cmath>
 #include <zlib.h>
@@ -17,39 +20,94 @@ QString newId() {
     return QUuid::createUuid().toString(QUuid::Id128).left(12);
 }
 
-QRectF BoardItem::boundingRect() const {
+void BoardItem::invalidateGeometry() const {
+    boundsDirty = true;
+    pathDirty = true;
+}
+
+QRectF BoardItem::tightBounds() const {
+    if (!boundsDirty) return cachedTightBounds;
+    QRectF tb;
     switch (kind) {
         case Kind::Stroke: {
-            if (points.isEmpty()) return {};
-            double minX = points[0].x, maxX = points[0].x;
-            double minY = points[0].y, maxY = points[0].y;
-            for (const auto& pt : points) {
-                minX = std::min(minX, pt.x);
-                maxX = std::max(maxX, pt.x);
-                minY = std::min(minY, pt.y);
-                maxY = std::max(maxY, pt.y);
+            if (!points.isEmpty()) {
+                double minX = points[0].x, maxX = points[0].x;
+                double minY = points[0].y, maxY = points[0].y;
+                for (const auto& pt : points) {
+                    minX = std::min(minX, pt.x);
+                    maxX = std::max(maxX, pt.x);
+                    minY = std::min(minY, pt.y);
+                    maxY = std::max(maxY, pt.y);
+                }
+                tb = QRectF(minX, minY, maxX - minX, maxY - minY);
             }
-            const double pad = std::max(6.0, width * 1.2);
-            return QRectF(minX - pad, minY - pad, (maxX - minX) + 2.0 * pad, (maxY - minY) + 2.0 * pad);
+            break;
         }
-        case Kind::Shape: {
-            const double pad = std::max(8.0, width * 1.5);
-            return QRectF(std::min(x1, x2) - pad, std::min(y1, y2) - pad,
-                          std::abs(x2 - x1) + 2.0 * pad, std::abs(y2 - y1) + 2.0 * pad);
-        }
+        case Kind::Shape:
+            tb = QRectF(std::min(x1, x2), std::min(y1, y2),
+                        std::abs(x2 - x1), std::abs(y2 - y1));
+            break;
         case Kind::Note:
         case Kind::Image:
-            return QRectF(x, y, w, h);
+            tb = QRectF(x, y, w, h);
+            break;
         case Kind::Text: {
-            const auto lines = text.split('\n');
-            double maxLen = 40.0;
-            for (const auto& ln : lines) {
-                maxLen = std::max(maxLen, static_cast<double>(ln.size()) * fontSize * 0.65);
-            }
-            return QRectF(x, y, maxLen + 20.0, std::max(1, static_cast<int>(lines.size())) * fontSize * 1.4 + 12.0);
+            QFont f;
+            f.setPointSize(fontSize);
+            f.setBold(bold);
+            const QFontMetricsF fm(f);
+            const QString sample = text.isEmpty() ? QStringLiteral("Ag") : text;
+            const QRectF br = fm.boundingRect(QRectF(0, 0, 1e6, 1e6), Qt::AlignLeft | Qt::AlignTop, sample);
+            tb = QRectF(x, y, std::max(24.0, br.width() + 14.0), std::max(20.0, br.height() + 8.0));
+            break;
         }
     }
-    return {};
+    cachedTightBounds = tb;
+    if (kind == Kind::Stroke) {
+        if (tb.isNull()) cachedBounds = {};
+        else {
+            const double pad = std::max(6.0, width * 1.2);
+            cachedBounds = tb.adjusted(-pad, -pad, pad, pad);
+        }
+    } else if (kind == Kind::Shape) {
+        const double pad = std::max(8.0, width * 1.5);
+        cachedBounds = tb.adjusted(-pad, -pad, pad, pad);
+    } else {
+        cachedBounds = tb;
+    }
+    boundsDirty = false;
+    return cachedTightBounds;
+}
+
+QRectF BoardItem::boundingRect() const {
+    if (boundsDirty) (void)tightBounds();
+    return cachedBounds;
+}
+
+const QPainterPath& BoardItem::ensureSplinePath(bool smooth) const {
+    if (!pathDirty && cachedSmooth == smooth && !cachedSplinePath.isEmpty()) {
+        return cachedSplinePath;
+    }
+    QPainterPath path;
+    if (points.size() >= 2) {
+        path.moveTo(points[0].x, points[0].y);
+        if (smooth && points.size() >= 3) {
+            for (int i = 1; i < points.size() - 1; ++i) {
+                const double mx = (points[i].x + points[i + 1].x) * 0.5;
+                const double my = (points[i].y + points[i + 1].y) * 0.5;
+                path.quadTo(points[i].x, points[i].y, mx, my);
+            }
+            path.lineTo(points.last().x, points.last().y);
+        } else {
+            for (int i = 1; i < points.size(); ++i) {
+                path.lineTo(points[i].x, points[i].y);
+            }
+        }
+    }
+    cachedSplinePath = std::move(path);
+    cachedSmooth = smooth;
+    pathDirty = false;
+    return cachedSplinePath;
 }
 
 void BoardItem::translate(double dx, double dy) {
@@ -69,6 +127,7 @@ void BoardItem::translate(double dx, double dy) {
             x += dx; y += dy;
             break;
     }
+    invalidateGeometry();
 }
 
 const QImage& BoardItem::ensureImage() const {
@@ -80,6 +139,7 @@ const QImage& BoardItem::ensureImage() const {
 
 std::shared_ptr<BoardItem> BoardItem::clone() const {
     auto c = std::make_shared<BoardItem>(*this);
+    c->invalidateGeometry();
     return c;
 }
 
@@ -134,7 +194,8 @@ QJsonObject BoardItem::toJson() const {
         case Kind::Image:
             o["kind"] = "image";
             o["x"] = x; o["y"] = y; o["w"] = w; o["h"] = h;
-            o["data_b64"] = QString::fromLatin1(imageBytes.toBase64());
+            if (pdfPageIndex >= 0) o["pdf_page_index"] = pdfPageIndex;
+            if (!imageBytes.isEmpty()) o["data_b64"] = QString::fromLatin1(imageBytes.toBase64());
             o["opacity"] = opacity;
             break;
     }
@@ -199,6 +260,7 @@ std::shared_ptr<BoardItem> BoardItem::fromJson(const QJsonObject& obj) {
         it->w = obj["w"].toDouble(240.0);
         it->h = obj["h"].toDouble(180.0);
         it->opacity = obj["opacity"].toDouble(1.0);
+        it->pdfPageIndex = obj["pdf_page_index"].toInt(-1);
         const QString b64 = obj["data_b64"].toString();
         if (!b64.isEmpty()) {
             it->imageBytes = QByteArray::fromBase64(b64.toLatin1());
@@ -206,12 +268,13 @@ std::shared_ptr<BoardItem> BoardItem::fromJson(const QJsonObject& obj) {
     } else {
         return nullptr;
     }
+    it->invalidateGeometry();
     return it;
 }
 
-static bool gzipCompress(const QByteArray& input, QByteArray& output) {
+static bool rawDeflateCompress(const QByteArray& input, QByteArray& output) {
     z_stream zs{};
-    if (deflateInit2(&zs, Z_BEST_SPEED, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
+    if (deflateInit2(&zs, Z_BEST_SPEED, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY) != Z_OK) {
         return false;
     }
     zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(input.constData()));
@@ -228,6 +291,29 @@ static bool gzipCompress(const QByteArray& input, QByteArray& output) {
         }
     } while (ret == Z_OK);
     deflateEnd(&zs);
+    return ret == Z_STREAM_END;
+}
+
+static bool rawDeflateDecompress(const QByteArray& input, qsizetype expectedSize, QByteArray& output) {
+    z_stream zs{};
+    if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+        return false;
+    }
+    zs.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(input.constData()));
+    zs.avail_in = static_cast<uInt>(input.size());
+    int ret = Z_OK;
+    char buf[32768];
+    output.clear();
+    if (expectedSize > 0) output.reserve(expectedSize);
+    do {
+        zs.next_out = reinterpret_cast<Bytef*>(buf);
+        zs.avail_out = sizeof(buf);
+        ret = inflate(&zs, 0);
+        if (output.size() < static_cast<qsizetype>(zs.total_out)) {
+            output.append(buf, static_cast<qsizetype>(zs.total_out) - output.size());
+        }
+    } while (ret == Z_OK);
+    inflateEnd(&zs);
     return ret == Z_STREAM_END;
 }
 
@@ -253,10 +339,190 @@ static bool gzipDecompress(const QByteArray& input, QByteArray& output) {
     return ret == Z_STREAM_END;
 }
 
+struct ZipEntryIn {
+    QString name;
+    QByteArray data;
+    bool compress = true;
+};
+
+static bool writeZipBytes(const QVector<ZipEntryIn>& entries, QByteArray& outZip) {
+    outZip.clear();
+    QByteArray centralDir;
+    auto appendLe16 = [](QByteArray& dst, quint16 v) {
+        const quint16 le = qToLittleEndian(v);
+        dst.append(reinterpret_cast<const char*>(&le), 2);
+    };
+    auto appendLe32 = [](QByteArray& dst, quint32 v) {
+        const quint32 le = qToLittleEndian(v);
+        dst.append(reinterpret_cast<const char*>(&le), 4);
+    };
+
+    for (const auto& ent : entries) {
+        const QByteArray nameBytes = ent.name.toUtf8();
+        const quint32 crc = static_cast<quint32>(
+            crc32(0L, reinterpret_cast<const Bytef*>(ent.data.constData()), static_cast<uInt>(ent.data.size())));
+        QByteArray payload;
+        quint16 method = 0;  // STORE
+        if (ent.compress && ent.data.size() > 64) {
+            if (rawDeflateCompress(ent.data, payload) && payload.size() < ent.data.size()) {
+                method = 8;  // DEFLATE
+            } else {
+                payload = ent.data;
+            }
+        } else {
+            payload = ent.data;
+        }
+
+        const quint32 localOffset = static_cast<quint32>(outZip.size());
+        // Local file header (30 bytes + name)
+        appendLe32(outZip, 0x04034B50u);
+        appendLe16(outZip, 20);
+        appendLe16(outZip, 0);
+        appendLe16(outZip, method);
+        appendLe16(outZip, 0);
+        appendLe16(outZip, 0);
+        appendLe32(outZip, crc);
+        appendLe32(outZip, static_cast<quint32>(payload.size()));
+        appendLe32(outZip, static_cast<quint32>(ent.data.size()));
+        appendLe16(outZip, static_cast<quint16>(nameBytes.size()));
+        appendLe16(outZip, 0);
+        outZip.append(nameBytes);
+        outZip.append(payload);
+
+        // Central directory header (46 bytes + name)
+        appendLe32(centralDir, 0x02014B50u);
+        appendLe16(centralDir, 20);
+        appendLe16(centralDir, 20);
+        appendLe16(centralDir, 0);
+        appendLe16(centralDir, method);
+        appendLe16(centralDir, 0);
+        appendLe16(centralDir, 0);
+        appendLe32(centralDir, crc);
+        appendLe32(centralDir, static_cast<quint32>(payload.size()));
+        appendLe32(centralDir, static_cast<quint32>(ent.data.size()));
+        appendLe16(centralDir, static_cast<quint16>(nameBytes.size()));
+        appendLe16(centralDir, 0);
+        appendLe16(centralDir, 0);
+        appendLe16(centralDir, 0);
+        appendLe16(centralDir, 0);
+        appendLe32(centralDir, 0);
+        appendLe32(centralDir, localOffset);
+        centralDir.append(nameBytes);
+    }
+
+    const quint32 cdOffset = static_cast<quint32>(outZip.size());
+    outZip.append(centralDir);
+    // End of central directory (22 bytes)
+    appendLe32(outZip, 0x06054B50u);
+    appendLe16(outZip, 0);
+    appendLe16(outZip, 0);
+    appendLe16(outZip, static_cast<quint16>(entries.size()));
+    appendLe16(outZip, static_cast<quint16>(entries.size()));
+    appendLe32(outZip, static_cast<quint32>(centralDir.size()));
+    appendLe32(outZip, cdOffset);
+    appendLe16(outZip, 0);
+    return true;
+}
+
+static bool readZipBytes(const QByteArray& raw, QHash<QString, QByteArray>& outFiles, QString* errOut) {
+    outFiles.clear();
+    auto readLe16 = [&raw](qsizetype off) -> quint16 {
+        return qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(raw.constData() + off));
+    };
+    auto readLe32 = [&raw](qsizetype off) -> quint32 {
+        return qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(raw.constData() + off));
+    };
+
+    // Locate EOCD scanning backwards from end (up to 65KB comment window)
+    qsizetype eocd = -1;
+    const qsizetype minPos = std::max<qsizetype>(0, raw.size() - 65560);
+    for (qsizetype p = raw.size() - 22; p >= minPos; --p) {
+        if (static_cast<uchar>(raw[p]) == 0x50 && static_cast<uchar>(raw[p + 1]) == 0x4B &&
+            static_cast<uchar>(raw[p + 2]) == 0x05 && static_cast<uchar>(raw[p + 3]) == 0x06) {
+            eocd = p;
+            break;
+        }
+    }
+    if (eocd < 0) {
+        if (errOut) *errOut = "Corrupt .slate zip header (EOCD not found)";
+        return false;
+    }
+
+    const quint16 totalEntries = readLe16(eocd + 10);
+    const quint32 cdSize = readLe32(eocd + 12);
+    const quint32 cdOffset = readLe32(eocd + 16);
+    if (static_cast<qsizetype>(cdOffset) + static_cast<qsizetype>(cdSize) > raw.size()) {
+        if (errOut) *errOut = "Corrupt .slate zip central directory";
+        return false;
+    }
+
+    qsizetype cursor = cdOffset;
+    for (quint16 i = 0; i < totalEntries; ++i) {
+        if (cursor + 46 > raw.size() || readLe32(cursor) != 0x02014B50u) {
+            if (errOut) *errOut = "Invalid central directory entry";
+            return false;
+        }
+        const quint16 method = readLe16(cursor + 10);
+        const quint32 compSize = readLe32(cursor + 20);
+        const quint32 uncompSize = readLe32(cursor + 24);
+        const quint16 nameLen = readLe16(cursor + 28);
+        const quint16 extraLen = readLe16(cursor + 30);
+        const quint16 commentLen = readLe16(cursor + 32);
+        const quint32 localOffset = readLe32(cursor + 42);
+        const QString name = QString::fromUtf8(raw.constData() + cursor + 46, nameLen);
+        cursor += 46 + nameLen + extraLen + commentLen;
+
+        if (static_cast<qsizetype>(localOffset) + 30 > raw.size() || readLe32(localOffset) != 0x04034B50u) {
+            if (errOut) *errOut = "Invalid local file header in .slate";
+            return false;
+        }
+        const quint16 lNameLen = readLe16(localOffset + 26);
+        const quint16 lExtraLen = readLe16(localOffset + 28);
+        const qsizetype dataOff = static_cast<qsizetype>(localOffset) + 30 + lNameLen + lExtraLen;
+        if (dataOff + static_cast<qsizetype>(compSize) > raw.size()) {
+            if (errOut) *errOut = "Truncated entry payload in .slate";
+            return false;
+        }
+
+        const QByteArray payload = QByteArray::fromRawData(raw.constData() + dataOff, static_cast<qsizetype>(compSize));
+        QByteArray content;
+        if (method == 0) {
+            content = QByteArray(payload.constData(), payload.size());
+        } else if (method == 8) {
+            if (!rawDeflateDecompress(payload, uncompSize, content)) {
+                if (errOut) *errOut = QString("Failed to inflate %1").arg(name);
+                return false;
+            }
+        } else {
+            if (errOut) *errOut = QString("Unsupported zip method %1").arg(method);
+            return false;
+        }
+        outFiles.insert(name, std::move(content));
+    }
+    return true;
+}
+
+static QString guessAssetExt(const QByteArray& bytes) {
+    if (bytes.size() >= 3 && static_cast<uchar>(bytes[0]) == 0xFF &&
+        static_cast<uchar>(bytes[1]) == 0xD8 && static_cast<uchar>(bytes[2]) == 0xFF) {
+        return QStringLiteral("jpg");
+    }
+    if (bytes.startsWith("\x89PNG")) return QStringLiteral("png");
+    if (bytes.startsWith("RIFF") && bytes.mid(8, 4) == "WEBP") return QStringLiteral("webp");
+    return QStringLiteral("bin");
+}
+
 bool saveSlateFile(const QString& path, const BoardState& state, QString* errOut) {
+    QVector<ZipEntryIn> zipEntries;
+    const bool hasEmbeddedPdf = !state.pdfBytes.isEmpty();
+    if (hasEmbeddedPdf) {
+        // Store PDF binary directly once instead of 30+ base64 page JPEGs
+        zipEntries.append({QStringLiteral("assets/source.pdf"), state.pdfBytes, false});
+    }
+
     QJsonObject root;
     root["format"] = "slate";
-    root["version"] = 3;
+    root["version"] = 4;
     root["bg_color"] = state.bgColor;
     root["bg_pattern"] = state.bgPattern;
     root["grid_spacing"] = state.gridSpacing;
@@ -276,6 +542,7 @@ bool saveSlateFile(const QString& path, const BoardState& state, QString* errOut
     for (const auto& lid : state.lockedIds) locked.append(lid);
     root["locked_ids"] = locked;
     if (!state.sourcePdfPath.isEmpty()) root["source_pdf_path"] = state.sourcePdfPath;
+    if (hasEmbeddedPdf) root["pdf_asset"] = QStringLiteral("assets/source.pdf");
 
     QJsonObject cam;
     cam["x"] = state.camX;
@@ -285,14 +552,38 @@ bool saveSlateFile(const QString& path, const BoardState& state, QString* errOut
 
     QJsonArray items;
     for (const auto& it : state.items) {
-        if (it) items.append(it->toJson());
+        if (!it) continue;
+        if (it->kind == BoardItem::Kind::Image) {
+            QJsonObject obj;
+            obj["id"] = it->id;
+            obj["kind"] = "image";
+            obj["x"] = it->x; obj["y"] = it->y; obj["w"] = it->w; obj["h"] = it->h;
+            obj["opacity"] = it->opacity;
+            if (it->pdfPageIndex >= 0 || state.lockedIds.contains(it->id)) {
+                obj["pdf_page_index"] = it->pdfPageIndex;
+            }
+            const bool backedByPdf = (hasEmbeddedPdf && it->pdfPageIndex >= 0);
+            if (!backedByPdf && !it->imageBytes.isEmpty()) {
+                const QString assetPath = QString("assets/%1.%2").arg(it->id, guessAssetExt(it->imageBytes));
+                obj["asset"] = assetPath;
+                zipEntries.append({assetPath, it->imageBytes, false});
+            }
+            items.append(obj);
+        } else {
+            items.append(it->toJson());
+        }
     }
     root["items"] = items;
 
-    const QByteArray jsonBytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
-    QByteArray compressed;
-    if (!gzipCompress(jsonBytes, compressed)) {
-        if (errOut) *errOut = "gzip compression failed";
+    QJsonObject manifest;
+    manifest["format"] = "slate";
+    manifest["version"] = 4;
+    zipEntries.prepend({QStringLiteral("board.json"), QJsonDocument(root).toJson(QJsonDocument::Compact), true});
+    zipEntries.prepend({QStringLiteral("manifest.json"), QJsonDocument(manifest).toJson(QJsonDocument::Compact), true});
+
+    QByteArray zipData;
+    if (!writeZipBytes(zipEntries, zipData)) {
+        if (errOut) *errOut = "Failed to build .slate v4 zip archive";
         return false;
     }
 
@@ -301,7 +592,7 @@ bool saveSlateFile(const QString& path, const BoardState& state, QString* errOut
         if (errOut) *errOut = f.errorString();
         return false;
     }
-    f.write(compressed);
+    f.write(zipData);
     if (!f.commit()) {
         if (errOut) *errOut = f.errorString();
         return false;
@@ -317,7 +608,21 @@ bool loadSlateFile(const QString& path, BoardState& out, QString* errOut) {
     }
     const QByteArray raw = f.readAll();
     QByteArray jsonBytes;
-    if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0x1F && static_cast<unsigned char>(raw[1]) == 0x8B) {
+    QHash<QString, QByteArray> zipAssets;
+    bool isZip = false;
+
+    if (raw.size() >= 4 && static_cast<uchar>(raw[0]) == 0x50 && static_cast<uchar>(raw[1]) == 0x4B &&
+        (static_cast<uchar>(raw[2]) == 0x03 || static_cast<uchar>(raw[2]) == 0x05)) {
+        isZip = true;
+        if (!readZipBytes(raw, zipAssets, errOut)) {
+            return false;
+        }
+        if (!zipAssets.contains("board.json")) {
+            if (errOut) *errOut = "Missing board.json inside .slate archive";
+            return false;
+        }
+        jsonBytes = zipAssets.value("board.json");
+    } else if (raw.size() >= 2 && static_cast<unsigned char>(raw[0]) == 0x1F && static_cast<unsigned char>(raw[1]) == 0x8B) {
         if (!gzipDecompress(raw, jsonBytes)) {
             if (errOut) *errOut = "Failed to decompress .slate archive";
             return false;
@@ -349,6 +654,12 @@ bool loadSlateFile(const QString& path, BoardState& out, QString* errOut) {
     for (const auto& v : root["page_offsets"].toArray()) out.pageOffsets.append(v.toDouble());
     for (const auto& v : root["locked_ids"].toArray()) out.lockedIds.insert(v.toString());
     out.sourcePdfPath = root["source_pdf_path"].toString();
+    if (isZip) {
+        const QString pdfAsset = root["pdf_asset"].toString();
+        if (!pdfAsset.isEmpty() && zipAssets.contains(pdfAsset)) {
+            out.pdfBytes = zipAssets.value(pdfAsset);
+        }
+    }
 
     const QJsonObject cam = root["camera"].toObject();
     out.camX = cam["x"].toDouble(0.0);
@@ -356,7 +667,14 @@ bool loadSlateFile(const QString& path, BoardState& out, QString* errOut) {
     out.zoom = cam["zoom"].toDouble(1.0);
 
     for (const auto& v : root["items"].toArray()) {
-        if (auto it = BoardItem::fromJson(v.toObject())) {
+        const QJsonObject obj = v.toObject();
+        if (auto it = BoardItem::fromJson(obj)) {
+            if (isZip && it->kind == BoardItem::Kind::Image && it->imageBytes.isEmpty()) {
+                const QString asset = obj["asset"].toString();
+                if (!asset.isEmpty() && zipAssets.contains(asset)) {
+                    it->imageBytes = zipAssets.value(asset);
+                }
+            }
             out.items.append(it);
         }
     }
@@ -367,6 +685,35 @@ static QString xmlEsc(const QString& s) {
     QString r = s;
     r.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     return r;
+}
+
+static QString svgDashAttr(const QString& style, double width) {
+    if (style == "dashed") {
+        return QString(" stroke-dasharray=\"%1 %2\"").arg(width * 3.0).arg(width * 2.0);
+    }
+    if (style == "dotted") {
+        return QString(" stroke-dasharray=\"%1 %2\"").arg(std::max(1.0, width * 0.35)).arg(width * 2.0);
+    }
+    return {};
+}
+
+static QString svgImageDataUri(const BoardItem& it) {
+    QByteArray raw = it.imageBytes;
+    QString mime = "image/png";
+    if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xFF &&
+        static_cast<unsigned char>(raw[1]) == 0xD8 && static_cast<unsigned char>(raw[2]) == 0xFF) {
+        mime = "image/jpeg";
+    } else if (raw.startsWith("\x89PNG")) {
+        mime = "image/png";
+    } else if (!it.ensureImage().isNull()) {
+        QByteArray png;
+        QBuffer buf(&png);
+        buf.open(QIODevice::WriteOnly);
+        it.ensureImage().save(&buf, "PNG");
+        raw = png;
+    }
+    if (raw.isEmpty()) return {};
+    return QString("data:%1;base64,%2").arg(mime, QString::fromLatin1(raw.toBase64()));
 }
 
 bool exportSvgFile(const QString& path, const BoardState& state, QString* errOut) {
@@ -390,35 +737,108 @@ bool exportSvgFile(const QString& path, const BoardState& state, QString* errOut
     for (const auto& it : state.items) {
         if (!it) continue;
         if (it->kind == BoardItem::Kind::Stroke && it->points.size() >= 2) {
-            QString d = QString("M %1 %2").arg(it->points[0].x).arg(it->points[0].y);
-            for (int i = 1; i < it->points.size(); ++i) {
-                d += QString(" L %1 %2").arg(it->points[i].x).arg(it->points[i].y);
+            if (it->penType == "rainbow") {
+                for (int i = 1; i < it->points.size(); ++i) {
+                    const QColor rc = QColor::fromHsvF(std::fmod(i * 0.028, 1.0), 0.85, 1.0);
+                    svg += QString("  <line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%4\" stroke=\"%5\" stroke-width=\"%6\" stroke-opacity=\"%7\" stroke-linecap=\"round\"/>\n")
+                               .arg(it->points[i - 1].x).arg(it->points[i - 1].y)
+                               .arg(it->points[i].x).arg(it->points[i].y)
+                               .arg(rc.name()).arg(it->width).arg(it->opacity);
+                }
+            } else {
+                QString d = QString("M %1 %2").arg(it->points[0].x).arg(it->points[0].y);
+                if (it->points.size() >= 3) {
+                    for (int i = 1; i < it->points.size() - 1; ++i) {
+                        const double mx = (it->points[i].x + it->points[i + 1].x) * 0.5;
+                        const double my = (it->points[i].y + it->points[i + 1].y) * 0.5;
+                        d += QString(" Q %1 %2 %3 %4").arg(it->points[i].x).arg(it->points[i].y).arg(mx).arg(my);
+                    }
+                    d += QString(" L %1 %2").arg(it->points.last().x).arg(it->points.last().y);
+                } else {
+                    d += QString(" L %1 %2").arg(it->points[1].x).arg(it->points[1].y);
+                }
+                const QString cap = (it->penType == "highlighter") ? "butt" : "round";
+                const QString join = (it->penType == "highlighter") ? "bevel" : "round";
+                svg += QString("  <path d=\"%1\" fill=\"none\" stroke=\"%2\" stroke-width=\"%3\" stroke-opacity=\"%4\" stroke-linecap=\"%5\" stroke-linejoin=\"%6\"%7/>\n")
+                           .arg(d, xmlEsc(it->color)).arg(it->width).arg(it->opacity)
+                           .arg(cap, join, svgDashAttr(it->style, it->width));
             }
-            svg += QString("  <path d=\"%1\" fill=\"none\" stroke=\"%2\" stroke-width=\"%3\" stroke-opacity=\"%4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n")
-                       .arg(d, xmlEsc(it->color)).arg(it->width).arg(it->opacity);
         } else if (it->kind == BoardItem::Kind::Shape) {
             const QRectF r(std::min(it->x1, it->x2), std::min(it->y1, it->y2),
                            std::abs(it->x2 - it->x1), std::abs(it->y2 - it->y1));
             const QString fill = it->fillColor.isEmpty() ? "none" : xmlEsc(it->fillColor);
+            const QString fillOp = it->fillColor.isEmpty() ? "" : QString(" fill-opacity=\"%1\"").arg(it->opacity);
+            const QString dash = svgDashAttr(it->style, it->width);
             if (it->shapeType == "rect") {
-                svg += QString("  <rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" rx=\"6\" fill=\"%5\" stroke=\"%6\" stroke-width=\"%7\"/>\n")
-                           .arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height()).arg(fill, xmlEsc(it->color)).arg(it->width);
+                svg += QString("  <rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" rx=\"8\" fill=\"%5\"%6 stroke=\"%7\" stroke-width=\"%8\" stroke-opacity=\"%9\" stroke-linejoin=\"round\"%10/>\n")
+                           .arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height())
+                           .arg(fill, fillOp, xmlEsc(it->color)).arg(it->width).arg(it->opacity).arg(dash);
             } else if (it->shapeType == "ellipse") {
-                svg += QString("  <ellipse cx=\"%1\" cy=\"%2\" rx=\"%3\" ry=\"%4\" fill=\"%5\" stroke=\"%6\" stroke-width=\"%7\"/>\n")
+                svg += QString("  <ellipse cx=\"%1\" cy=\"%2\" rx=\"%3\" ry=\"%4\" fill=\"%5\"%6 stroke=\"%7\" stroke-width=\"%8\" stroke-opacity=\"%9\"%10/>\n")
                            .arg(r.center().x()).arg(r.center().y()).arg(r.width() / 2.0).arg(r.height() / 2.0)
-                           .arg(fill, xmlEsc(it->color)).arg(it->width);
+                           .arg(fill, fillOp, xmlEsc(it->color)).arg(it->width).arg(it->opacity).arg(dash);
+            } else if (it->shapeType == "diamond") {
+                const QString pts = QString("%1,%2 %3,%4 %5,%6 %7,%8")
+                                        .arg(r.center().x()).arg(r.top())
+                                        .arg(r.right()).arg(r.center().y())
+                                        .arg(r.center().x()).arg(r.bottom())
+                                        .arg(r.left()).arg(r.center().y());
+                svg += QString("  <polygon points=\"%1\" fill=\"%2\"%3 stroke=\"%4\" stroke-width=\"%5\" stroke-opacity=\"%6\" stroke-linejoin=\"round\"%7/>\n")
+                           .arg(pts, fill, fillOp, xmlEsc(it->color)).arg(it->width).arg(it->opacity).arg(dash);
+            } else if (it->shapeType == "triangle") {
+                const QString pts = QString("%1,%2 %3,%4 %5,%6")
+                                        .arg(r.center().x()).arg(r.top())
+                                        .arg(r.right()).arg(r.bottom())
+                                        .arg(r.left()).arg(r.bottom());
+                svg += QString("  <polygon points=\"%1\" fill=\"%2\"%3 stroke=\"%4\" stroke-width=\"%5\" stroke-opacity=\"%6\" stroke-linejoin=\"round\"%7/>\n")
+                           .arg(pts, fill, fillOp, xmlEsc(it->color)).arg(it->width).arg(it->opacity).arg(dash);
+            } else if (it->shapeType == "arrow") {
+                svg += QString("  <line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%4\" stroke=\"%5\" stroke-width=\"%6\" stroke-opacity=\"%7\" stroke-linecap=\"round\"%8/>\n")
+                           .arg(it->x1).arg(it->y1).arg(it->x2).arg(it->y2)
+                           .arg(xmlEsc(it->color)).arg(it->width).arg(it->opacity).arg(dash);
+                const double angle = std::atan2(it->y2 - it->y1, it->x2 - it->x1);
+                const double head = std::max(12.0, it->width * 4.2);
+                const QPointF p1(it->x2 - head * std::cos(angle - 0.45), it->y2 - head * std::sin(angle - 0.45));
+                const QPointF p2(it->x2 - head * std::cos(angle + 0.45), it->y2 - head * std::sin(angle + 0.45));
+                svg += QString("  <polyline points=\"%1,%2 %3,%4 %5,%6\" fill=\"none\" stroke=\"%7\" stroke-width=\"%8\" stroke-opacity=\"%9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n")
+                           .arg(p1.x()).arg(p1.y()).arg(it->x2).arg(it->y2).arg(p2.x()).arg(p2.y())
+                           .arg(xmlEsc(it->color)).arg(it->width).arg(it->opacity);
             } else {
-                svg += QString("  <line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%4\" stroke=\"%5\" stroke-width=\"%6\" stroke-linecap=\"round\"/>\n")
-                           .arg(it->x1).arg(it->y1).arg(it->x2).arg(it->y2).arg(xmlEsc(it->color)).arg(it->width);
+                svg += QString("  <line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%4\" stroke=\"%5\" stroke-width=\"%6\" stroke-opacity=\"%7\" stroke-linecap=\"round\"%8/>\n")
+                           .arg(it->x1).arg(it->y1).arg(it->x2).arg(it->y2)
+                           .arg(xmlEsc(it->color)).arg(it->width).arg(it->opacity).arg(dash);
             }
         } else if (it->kind == BoardItem::Kind::Note) {
             svg += QString("  <rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" rx=\"10\" fill=\"%5\"/>\n")
                        .arg(it->x).arg(it->y).arg(it->w).arg(it->h).arg(xmlEsc(it->bgColor));
-            svg += QString("  <text x=\"%1\" y=\"%2\" fill=\"%3\" font-size=\"%4\">%5</text>\n")
-                       .arg(it->x + 14).arg(it->y + 28).arg(xmlEsc(it->textColor)).arg(it->fontSize).arg(xmlEsc(it->text));
+            const QStringList lines = it->text.split('\n');
+            svg += QString("  <text x=\"%1\" y=\"%2\" fill=\"%3\" font-size=\"%4\" font-family=\"sans-serif\">")
+                       .arg(it->x + 14).arg(it->y + 14 + it->fontSize).arg(xmlEsc(it->textColor)).arg(it->fontSize);
+            for (int i = 0; i < lines.size(); ++i) {
+                svg += QString("<tspan x=\"%1\" dy=\"%2\">%3</tspan>")
+                           .arg(it->x + 14).arg(i == 0 ? QStringLiteral("0") : QStringLiteral("1.35em")).arg(xmlEsc(lines[i]));
+            }
+            svg += "</text>\n";
         } else if (it->kind == BoardItem::Kind::Text) {
-            svg += QString("  <text x=\"%1\" y=\"%2\" fill=\"%3\" font-size=\"%4\">%5</text>\n")
-                       .arg(it->x).arg(it->y + it->fontSize).arg(xmlEsc(it->color)).arg(it->fontSize).arg(xmlEsc(it->text));
+            const QStringList lines = it->text.split('\n');
+            const QString fw = it->bold ? QStringLiteral(" font-weight=\"bold\"") : QString();
+            svg += QString("  <text x=\"%1\" y=\"%2\" fill=\"%3\" font-size=\"%4\" font-family=\"sans-serif\"%5>")
+                       .arg(it->x).arg(it->y + it->fontSize).arg(xmlEsc(it->color)).arg(it->fontSize).arg(fw);
+            for (int i = 0; i < lines.size(); ++i) {
+                svg += QString("<tspan x=\"%1\" dy=\"%2\">%3</tspan>")
+                           .arg(it->x).arg(i == 0 ? QStringLiteral("0") : QStringLiteral("1.35em")).arg(xmlEsc(lines[i]));
+            }
+            svg += "</text>\n";
+        } else if (it->kind == BoardItem::Kind::Image) {
+            if (state.lockedIds.contains(it->id)) {
+                svg += QString("  <rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" fill=\"#FFFFFF\"/>\n")
+                           .arg(it->x).arg(it->y).arg(it->w).arg(it->h);
+            }
+            const QString uri = svgImageDataUri(*it);
+            if (!uri.isEmpty()) {
+                svg += QString("  <image x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" opacity=\"%5\" preserveAspectRatio=\"none\" href=\"%6\"/>\n")
+                           .arg(it->x).arg(it->y).arg(it->w).arg(it->h).arg(it->opacity).arg(uri);
+            }
         }
     }
     svg += "</svg>\n";

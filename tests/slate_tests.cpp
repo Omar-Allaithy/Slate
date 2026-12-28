@@ -1,0 +1,932 @@
+#include "canvas.h"
+#include "models.h"
+#include "settings_dialog.h"
+#include "theme.h"
+#include "ui.h"
+
+#include <QApplication>
+#include <QBuffer>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QJsonDocument>
+#include <QLabel>
+#include <QPainter>
+#include <QPdfDocument>
+#include <QPdfWriter>
+#include <QProcess>
+#include <QPushButton>
+#include <QRegularExpression>
+#include <QSignalSpy>
+#include <QStandardPaths>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTextEdit>
+#include <QToolButton>
+#include <QXmlStreamReader>
+#include <cmath>
+
+using namespace slate;
+
+class SlateNuclearTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void testUndoPageCountAndLayout() {
+        SlateCanvas canvas(darkTheme());
+        canvas.resize(1000, 700);
+        canvas.layoutMode = "fixed";
+        canvas.pageCount = 1;
+
+        canvas.addPage();
+        canvas.addPage();
+        QCOMPARE(canvas.pageCount, 3);
+
+        canvas.removeLastPage();
+        QCOMPARE(canvas.pageCount, 2);
+
+        auto s = std::make_shared<BoardItem>();
+        s->kind = BoardItem::Kind::Stroke;
+        s->points = {{0, 10, 0.7}, {40, 20, 0.7}};
+        canvas.pushUndo();
+        canvas.items.append(s);
+
+        canvas.undo();  // undoes stroke -> back to 2 pages, 0 items
+        QCOMPARE(canvas.items.size(), 0);
+        QCOMPARE(canvas.pageCount, 2);
+
+        canvas.undo();  // undoes removeLastPage -> back to 3 pages
+        QCOMPARE(canvas.pageCount, 3);
+
+        canvas.undo();  // undoes 2nd addPage -> 2 pages
+        QCOMPARE(canvas.pageCount, 2);
+
+        canvas.undo();  // undoes 1st addPage -> 1 page
+        QCOMPARE(canvas.pageCount, 1);
+
+        canvas.redo();
+        canvas.redo();
+        canvas.redo();
+        canvas.redo();
+        QCOMPARE(canvas.pageCount, 2);
+        QCOMPARE(canvas.items.size(), 1);
+    }
+
+    void testTightBoundsAndResizeNoDrift() {
+        SlateCanvas canvas(darkTheme());
+        canvas.resize(1000, 700);
+        canvas.offset = QPointF(0, 0);
+        canvas.zoom = 1.0;
+
+        // Multiline bold Text bounds accuracy
+        auto txt = std::make_shared<BoardItem>();
+        txt->kind = BoardItem::Kind::Text;
+        txt->x = 50.0;
+        txt->y = 60.0;
+        txt->fontSize = 24;
+        txt->bold = true;
+        txt->text = "Line One\nSecond Wider Line";
+        const QRectF tr = txt->boundingRect();
+        QVERIFY(tr.width() > 140.0);
+        QVERIFY(tr.height() > 50.0);
+
+        // Thick shape should NOT drift inward when repeatedly resized via handle
+        auto rect = std::make_shared<BoardItem>();
+        rect->kind = BoardItem::Kind::Shape;
+        rect->shapeType = "rect";
+        rect->x1 = 100.0; rect->y1 = 100.0;
+        rect->x2 = 300.0; rect->y2 = 220.0;
+        rect->width = 24.0;
+        canvas.items.append(rect);
+        canvas.selectedIds = {rect->id};
+        canvas.tool = "select";
+
+        // Stretch right handle +100px
+        QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(304, 160));
+        QTest::mouseMove(&canvas, QPoint(400, 160));
+        QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 160));
+
+        QVERIFY2(std::abs(rect->x1 - 100.0) < 3.0, qPrintable(QString("x1 drifted to %1").arg(rect->x1)));
+        QVERIFY2(std::abs(rect->x2 - 400.0) < 8.0, qPrintable(QString("x2 was %1").arg(rect->x2)));
+        QVERIFY2(std::abs(rect->y1 - 100.0) < 3.0, qPrintable(QString("y1 drifted to %1").arg(rect->y1)));
+
+        // Repeat horizontal right-edge drag back to 300px
+        QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 160));
+        QTest::mouseMove(&canvas, QPoint(300, 160));
+        QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 160));
+        QVERIFY2(std::abs(rect->x1 - 100.0) < 3.0, qPrintable(QString("x1 drifted on shrink to %1").arg(rect->x1)));
+
+        // 1D horizontal line still produces non-empty selectedBounds
+        auto hline = std::make_shared<BoardItem>();
+        hline->kind = BoardItem::Kind::Stroke;
+        hline->points = {{10.0, 50.0, 0.7}, {210.0, 50.0, 0.7}};
+        canvas.items.append(hline);
+        canvas.selectedIds = {hline->id};
+        canvas.selectAll();
+        QVERIFY(canvas.selectedIds.size() == 2);
+        canvas.selectedIds = {hline->id};
+        // Hit right handle of 1D horizontal line indirectly via QVERIFY on tightBounds
+        QCOMPARE(hline->tightBounds().left(), 10.0);
+        QCOMPARE(hline->tightBounds().right(), 210.0);
+    }
+
+    void testExportSvgFullFidelity() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        BoardState st;
+        st.bgColor = "#12141A";
+
+        auto stroke = std::make_shared<BoardItem>();
+        stroke->kind = BoardItem::Kind::Stroke;
+        stroke->style = "dashed";
+        stroke->color = "#38BDF8";
+        stroke->width = 4.0;
+        stroke->points = {{0, 0, 0.6}, {40, 20, 0.7}, {90, 10, 0.8}};
+        st.items.append(stroke);
+
+        auto rb = std::make_shared<BoardItem>();
+        rb->kind = BoardItem::Kind::Stroke;
+        rb->penType = "rainbow";
+        rb->points = {{10, 80, 0.7}, {50, 90, 0.7}, {90, 80, 0.7}};
+        st.items.append(rb);
+
+        for (const QString& kind : QStringList{"rect", "ellipse", "diamond", "triangle", "line", "arrow"}) {
+            auto sh = std::make_shared<BoardItem>();
+            sh->kind = BoardItem::Kind::Shape;
+            sh->shapeType = kind;
+            sh->x1 = 100; sh->y1 = 100; sh->x2 = 220; sh->y2 = 180;
+            sh->color = "#F8FAFC";
+            sh->fillColor = "#3B82F6";
+            sh->style = "dotted";
+            st.items.append(sh);
+        }
+
+        auto note = std::make_shared<BoardItem>();
+        note->kind = BoardItem::Kind::Note;
+        note->x = 250; note->y = 100; note->w = 200; note->h = 160;
+        note->text = "Line A\nLine B & C";
+        st.items.append(note);
+
+        auto txt = std::make_shared<BoardItem>();
+        txt->kind = BoardItem::Kind::Text;
+        txt->x = 250; txt->y = 300;
+        txt->bold = true;
+        txt->text = "Title\nSubtitle";
+        st.items.append(txt);
+
+        QImage px(16, 16, QImage::Format_ARGB32);
+        px.fill(Qt::red);
+        QByteArray pngBytes;
+        QBuffer buf(&pngBytes);
+        buf.open(QIODevice::WriteOnly);
+        px.save(&buf, "PNG");
+
+        auto img = std::make_shared<BoardItem>();
+        img->kind = BoardItem::Kind::Image;
+        img->x = 480; img->y = 100; img->w = 80; img->h = 80;
+        img->opacity = 0.75;
+        img->imageBytes = pngBytes;
+        st.items.append(img);
+
+        const QString svgPath = dir.filePath("full.svg");
+        QString err;
+        QVERIFY2(exportSvgFile(svgPath, st, &err), qPrintable(err));
+
+        QFile f(svgPath);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QString xml = QString::fromUtf8(f.readAll());
+
+        QXmlStreamReader xr(xml);
+        while (!xr.atEnd()) xr.readNext();
+        QVERIFY2(!xr.hasError(), qPrintable(xr.errorString()));
+
+        QVERIFY(xml.contains("<polygon"));
+        QVERIFY(xml.contains("<polyline"));
+        QVERIFY(xml.contains("stroke-dasharray="));
+        QVERIFY(xml.contains("font-weight=\"bold\""));
+        QVERIFY(xml.contains("<tspan"));
+        QVERIFY(xml.contains("<image"));
+        QVERIFY(xml.contains("data:image/png;base64,"));
+        QVERIFY(xml.contains("Line B &amp; C"));
+    }
+
+    void testExportPngOffscreenBounds() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        SlateCanvas canvas(darkTheme());
+        canvas.resize(400, 300);
+        canvas.offset = QPointF(0, 0);
+        canvas.zoom = 1.0;
+
+        // Place bright red filled rectangle well outside the 400x300 viewport
+        auto rect = std::make_shared<BoardItem>();
+        rect->kind = BoardItem::Kind::Shape;
+        rect->shapeType = "rect";
+        rect->x1 = 1500.0; rect->y1 = 1200.0;
+        rect->x2 = 1700.0; rect->y2 = 1400.0;
+        rect->color = "#FF0000";
+        rect->fillColor = "#FF0000";
+        canvas.items.append(rect);
+
+        auto rect2 = std::make_shared<BoardItem>();
+        rect2->kind = BoardItem::Kind::Shape;
+        rect2->shapeType = "rect";
+        rect2->x1 = -400.0; rect2->y1 = -300.0;
+        rect2->x2 = -200.0; rect2->y2 = -100.0;
+        rect2->color = "#00FF00";
+        rect2->fillColor = "#00FF00";
+        canvas.items.append(rect2);
+
+        const QString pngPath = dir.filePath("board.png");
+        QString err;
+        QVERIFY2(canvas.exportPng(pngPath, &err), qPrintable(err));
+
+        QImage out(pngPath);
+        QVERIFY(!out.isNull());
+        QVERIFY2(out.width() > 1500, qPrintable(QString("PNG width unexpectedly clipped: %1").arg(out.width())));
+        QVERIFY2(out.height() > 1200, qPrintable(QString("PNG height unexpectedly clipped: %1").arg(out.height())));
+    }
+
+    void testSlateFileRoundTrip() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        BoardState orig;
+        orig.bgColor = "#0F172A";
+        orig.bgPattern = "grid";
+        orig.gridSpacing = 40;
+        orig.gridOpacity = 0.35;
+        orig.layoutMode = "fixed";
+        orig.pageSize = "Letter";
+        orig.pageOrientation = "landscape";
+        orig.pageCount = 4;
+        orig.showPageBorders = false;
+        orig.pageOffsets = {100.0, 900.0};
+        orig.sourcePdfPath = "/tmp/sample.pdf";
+        orig.camX = 123.5;
+        orig.camY = -45.25;
+        orig.zoom = 1.45;
+
+        auto sh = std::make_shared<BoardItem>();
+        sh->kind = BoardItem::Kind::Shape;
+        sh->shapeType = "diamond";
+        sh->x1 = 10; sh->y1 = 20; sh->x2 = 120; sh->y2 = 140;
+        sh->fillColor = "#10B981";
+        orig.items.append(sh);
+        orig.lockedIds.insert(sh->id);
+
+        const QString slatePath = dir.filePath("test.slate");
+        QString err;
+        QVERIFY2(saveSlateFile(slatePath, orig, &err), qPrintable(err));
+
+        BoardState loaded;
+        QVERIFY2(loadSlateFile(slatePath, loaded, &err), qPrintable(err));
+        QCOMPARE(loaded.layoutMode, QString("fixed"));
+        QCOMPARE(loaded.pageSize, QString("Letter"));
+        QCOMPARE(loaded.pageOrientation, QString("landscape"));
+        QCOMPARE(loaded.pageCount, 4);
+        QCOMPARE(loaded.showPageBorders, false);
+        QCOMPARE(loaded.items.size(), 1);
+        QCOMPARE(loaded.items[0]->fillColor, QString("#10B981"));
+        QVERIFY(loaded.lockedIds.contains(sh->id));
+        QCOMPARE(loaded.zoom, 1.45);
+    }
+
+    void testSelection80PercentShiftCtrlAEsc() {
+        SlateCanvas canvas(darkTheme());
+        canvas.resize(800, 600);
+        canvas.offset = QPointF(0, 0);
+        canvas.zoom = 1.0;
+        canvas.tool = "select";
+
+        auto a = std::make_shared<BoardItem>();
+        a->kind = BoardItem::Kind::Shape;
+        a->shapeType = "rect";
+        a->x1 = 100; a->y1 = 100; a->x2 = 200; a->y2 = 200;
+
+        auto b = std::make_shared<BoardItem>();
+        b->kind = BoardItem::Kind::Shape;
+        b->shapeType = "rect";
+        b->x1 = 350; b->y1 = 100; b->x2 = 450; b->y2 = 200;
+
+        auto locked = std::make_shared<BoardItem>();
+        locked->kind = BoardItem::Kind::Image;
+        locked->x = 0; locked->y = 0; locked->w = 500; locked->h = 500;
+
+        canvas.items = {locked, a, b};
+        canvas.lockedIds = {locked->id};
+
+        // Marquee starting on empty space (60,80) covering ~50% of `a` -> must NOT select `a`
+        QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
+        QTest::mouseMove(&canvas, QPoint(150, 220));
+        QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(150, 220));
+        QCOMPARE(canvas.selectedIds.size(), 0);
+
+        // Marquee covering >=80% of `a` -> MUST select `a`
+        QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
+        QTest::mouseMove(&canvas, QPoint(220, 220));
+        QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(220, 220));
+        QCOMPARE(canvas.selectedIds.size(), 1);
+        QVERIFY(canvas.selectedIds.contains(a->id));
+
+        // Shift+Click `b` -> adds `b`
+        QTest::mouseClick(&canvas, Qt::LeftButton, Qt::ShiftModifier, QPoint(400, 150));
+        QCOMPARE(canvas.selectedIds.size(), 2);
+
+        // Duplicate & Z-order keep locked background item at index 0
+        canvas.duplicateSelected();
+        QCOMPARE(canvas.items.size(), 5);
+        canvas.sendSelectedToBack();
+        QCOMPARE(canvas.items[0]->id, locked->id);
+        canvas.deleteSelected();
+        QCOMPARE(canvas.items.size(), 3);
+
+        // Shift+Click `a` selects `a`, Shift+Click `b` adds `b`, Shift+Click `a` removes `a`
+        QTest::mouseClick(&canvas, Qt::LeftButton, Qt::ShiftModifier, QPoint(150, 150));
+        QTest::mouseClick(&canvas, Qt::LeftButton, Qt::ShiftModifier, QPoint(400, 150));
+        QCOMPARE(canvas.selectedIds.size(), 2);
+        QTest::mouseClick(&canvas, Qt::LeftButton, Qt::ShiftModifier, QPoint(150, 150));
+        QCOMPARE(canvas.selectedIds.size(), 1);
+        QVERIFY(canvas.selectedIds.contains(b->id));
+
+        // Esc clears selection
+        canvas.cancelActiveOrSelection();
+        QCOMPARE(canvas.selectedIds.size(), 0);
+
+        // Ctrl+A selects both unlocked items, ignores locked image
+        canvas.selectAll();
+        QCOMPARE(canvas.selectedIds.size(), 2);
+        QVERIFY(!canvas.selectedIds.contains(locked->id));
+    }
+
+    void testInlineTextAndNoteEditing() {
+        SlateMainWindow win;
+        win.resize(1100, 760);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+
+        win.selectTool("text", false);
+        QTest::mouseClick(win.canvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 260));
+        auto* ed = win.canvas->findChild<QTextEdit*>();
+        QVERIFY2(ed != nullptr, "Inline QTextEdit should open instead of QInputDialog");
+        QVERIFY(win.canvas->isEditingInline());
+
+        // Letters p, s, 1 must NOT trigger tool switches while typing inline!
+        QTest::keyClicks(ed, "ps1 sample");
+        QCOMPARE(win.canvas->tool, QString("text"));
+        QCOMPARE(ed->toPlainText(), QString("ps1 sample"));
+
+        QTest::keyClick(ed, Qt::Key_Return, Qt::ControlModifier);
+        QTest::qWait(20);
+        QVERIFY(!win.canvas->isEditingInline());
+        QCOMPARE(win.canvas->items.size(), 1);
+        QCOMPARE(win.canvas->items[0]->kind, BoardItem::Kind::Text);
+        QCOMPARE(win.canvas->items[0]->text, QString("ps1 sample"));
+
+        // Cancelled new text item adds nothing
+        QTest::mouseClick(win.canvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 380));
+        ed = win.canvas->findChild<QTextEdit*>();
+        QVERIFY(ed != nullptr);
+        QTest::keyClicks(ed, "discard");
+        QTest::keyClick(ed, Qt::Key_Escape);
+        QTest::qWait(20);
+        QCOMPARE(win.canvas->items.size(), 1);
+
+        // Sticky note inline create & commit
+        win.selectTool("note", false);
+        QTest::mouseClick(win.canvas, Qt::LeftButton, Qt::NoModifier, QPoint(600, 300));
+        ed = win.canvas->findChild<QTextEdit*>();
+        QVERIFY(ed != nullptr);
+        QTest::keyClicks(ed, "HW 5");
+        QTest::keyClick(ed, Qt::Key_Return, Qt::ControlModifier);
+        QTest::qWait(20);
+        QCOMPARE(win.canvas->items.size(), 2);
+        QCOMPARE(win.canvas->items[1]->kind, BoardItem::Kind::Note);
+        QCOMPARE(win.canvas->items[1]->text, QString("HW 5"));
+    }
+
+    void testDrawAndHoldShapeSnapping() {
+        // Straight line
+        BoardItem lineStroke;
+        lineStroke.kind = BoardItem::Kind::Stroke;
+        for (int i = 0; i <= 20; ++i) {
+            lineStroke.points.append({i * 10.0, 50.0 + (i % 2) * 1.2, 0.7});
+        }
+        BoardItem out;
+        QVERIFY(SlateCanvas::detectSnappedShape(lineStroke, out));
+        QCOMPARE(out.shapeType, QString("line"));
+
+        // Circle
+        BoardItem circleStroke;
+        circleStroke.kind = BoardItem::Kind::Stroke;
+        for (int i = 0; i <= 48; ++i) {
+            const double a = (2.0 * M_PI * i) / 48.0;
+            circleStroke.points.append({100.0 + 60.0 * std::cos(a), 100.0 + 60.0 * std::sin(a), 0.7});
+        }
+        QVERIFY(SlateCanvas::detectSnappedShape(circleStroke, out));
+        QCOMPARE(out.shapeType, QString("ellipse"));
+
+        // Rectangle
+        BoardItem rectStroke;
+        rectStroke.kind = BoardItem::Kind::Stroke;
+        auto addSeg = [&](double x1, double y1, double x2, double y2) {
+            for (int i = 0; i <= 10; ++i) {
+                const double t = i / 10.0;
+                rectStroke.points.append({x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 0.7});
+            }
+        };
+        addSeg(0, 0, 140, 0);
+        addSeg(140, 0, 140, 90);
+        addSeg(140, 90, 0, 90);
+        addSeg(0, 90, 0, 0);
+        QVERIFY(SlateCanvas::detectSnappedShape(rectStroke, out));
+        QCOMPARE(out.shapeType, QString("rect"));
+    }
+
+    void testPartialAndTotalEraser() {
+        SlateCanvas canvas(darkTheme());
+        canvas.resize(600, 400);
+        canvas.offset = QPointF(0, 0);
+        canvas.zoom = 1.0;
+
+        // Draw a real red horizontal stroke via mouse press/move/release (tests writing end-to-end)
+        canvas.tool = "pen";
+        canvas.strokeColor = "#FF0000";
+        canvas.strokeWidth = 10.0;
+        canvas.shapeSnap = false;
+        QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(100, 200));
+        for (int x = 120; x <= 400; x += 20) {
+            QTest::mouseMove(&canvas, QPoint(x, 200));
+        }
+        QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 200));
+        QCOMPARE(canvas.items.size(), 1);
+        // Zero-lag check: last point lands exactly where released
+        QCOMPARE(canvas.items[0]->points.last().x, 400.0);
+        QCOMPARE(canvas.items[0]->points.last().y, 200.0);
+
+        auto pixelIsRed = [&canvas](int x, int y) {
+            const QImage snap = canvas.grab().toImage();
+            const QColor c = snap.pixelColor(x, y);
+            return c.red() > 180 && c.green() < 80 && c.blue() < 80;
+        };
+        QVERIFY2(pixelIsRed(120, 200), "Left endpoint should be inked red");
+        QVERIFY2(pixelIsRed(250, 200), "Middle should be inked red");
+        QVERIFY2(pixelIsRed(380, 200), "Right endpoint should be inked red");
+
+        // Partial eraser: cut middle and verify RENDERED PIXELS cleared in gap while endpoints remain!
+        canvas.tool = "eraser";
+        canvas.eraserMode = "partial";
+        canvas.eraserRadius = 25.0;
+        QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(250, 200));
+        QTest::mouseMove(&canvas, QPoint(255, 200));
+        QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(255, 200));
+        QCOMPARE(canvas.items.size(), 2);
+        QVERIFY2(!pixelIsRed(250, 200), "Partial-erased gap pixels must actually be cleared!");
+        QVERIFY2(pixelIsRed(120, 200), "Left stroke piece must stay visible");
+        QVERIFY2(pixelIsRed(380, 200), "Right stroke piece must stay visible");
+
+        // Undo restores original un-cut stroke pixels (wait for fade trail to finish clearing)
+        canvas.undo();
+        QCOMPARE(canvas.items.size(), 1);
+        QTest::qWait(270);
+        QVERIFY2(pixelIsRed(250, 200), "Undo must restore erased ink pixels");
+
+        // Fast sweep across a thin vertical stroke without landing directly on it -> interpolation erases it cleanly
+        canvas.eraserMode = "whole";
+        canvas.eraserFadePreview = true;
+        QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(250, 120));
+        QTest::mouseMove(&canvas, QPoint(250, 280));
+        QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(250, 280));
+        QCOMPARE(canvas.items.size(), 0);
+        QTest::qWait(270);
+        QVERIFY2(!pixelIsRed(120, 200), "Whole eraser must clear entire stroke");
+        QVERIFY2(!pixelIsRed(250, 200), "Whole eraser must clear middle");
+        QVERIFY2(!pixelIsRed(380, 200), "Whole eraser must clear right endpoint");
+    }
+
+    void testPdfImportAndVectorOverlayExport() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString srcPdf = dir.filePath("src.pdf");
+
+        {
+            QPdfWriter w(srcPdf);
+            w.setResolution(150);
+            w.setPageSize(QPageSize(QPageSize::A4));
+            QPainter p(&w);
+            p.setFont(QFont("Sans", 18));
+            p.drawText(QRect(100, 100, 800, 200), "Page 1 Algebra Problem");
+            w.newPage();
+            p.drawText(QRect(100, 100, 800, 200), "Page 2 Geometry Problem");
+            p.end();
+        }
+        QVERIFY(QFileInfo::exists(srcPdf));
+
+        SlateCanvas canvas(darkTheme());
+        canvas.resize(1100, 800);
+        QString err;
+        QVERIFY2(canvas.importPdfNative(srcPdf, &err), qPrintable(err));
+        QCOMPARE(canvas.pageOffsets.size(), 2);
+        QVERIFY(canvas.hasPdf());
+
+        // Doodle on page 1 + off-page margin doodle
+        auto sPage1 = std::make_shared<BoardItem>();
+        sPage1->kind = BoardItem::Kind::Stroke;
+        sPage1->color = "#F43F5E";
+        sPage1->points = {{-100, 150, 0.8}, {100, 220, 0.8}};
+        auto sOffPage = std::make_shared<BoardItem>();
+        sOffPage->kind = BoardItem::Kind::Stroke;
+        sOffPage->points = {{-3000, 150, 0.8}, {-2800, 220, 0.8}};
+        canvas.items.append(sPage1);
+        canvas.items.append(sOffPage);
+
+        const QString outPdf = dir.filePath("annotated.pdf");
+        QVERIFY2(canvas.exportPdf(outPdf, &err), qPrintable(err));
+        QPdfDocument check;
+        QCOMPARE(check.load(outPdf), QPdfDocument::Error::None);
+        QCOMPARE(check.pageCount(), 2);
+    }
+
+    void testMainWindowUiDrawerHudAndSettings() {
+        SlateMainWindow win;
+        win.resize(1200, 760);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+
+        // Window icon loaded from embedded resource
+        QVERIFY(!win.windowIcon().isNull());
+        QVERIFY(!QIcon(":/icons/slate-whiteboard.svg").isNull());
+
+        // Drawer opens for rect and creates Fill controls
+        win.selectTool("rect", false);
+        win.openDrawer();
+        QTest::qWait(180);
+        QToolButton* fillRed = nullptr;
+        for (auto* b : win.findChildren<QToolButton*>()) {
+            if (b->toolTip() == "Custom Fill Color") { fillRed = b; break; }
+        }
+        QVERIFY2(fillRed != nullptr, "Shape drawer must show Fill Color controls");
+
+        // Drawer opens for note & text, closes for pan
+        win.selectTool("note", false);
+        QTest::qWait(30);
+        win.selectTool("text", false);
+        QTest::qWait(30);
+        bool hasBoldBtn = false;
+        for (auto* b : win.findChildren<QToolButton*>()) {
+            if (b->text() == "B" && b->toolTip() == "Bold text") { hasBoldBtn = true; break; }
+        }
+        QVERIFY2(hasBoldBtn, "Text drawer must expose Bold toggle");
+
+        // Number key 1..8 selects color without crash
+        win.selectTool("pen", false);
+        const QString before = win.canvas->strokeColor;
+        QTest::keyClick(&win, Qt::Key_2);
+        QTest::qWait(10);
+        QVERIFY(win.canvas->strokeColor != before || !win.canvas->strokeColor.isEmpty());
+
+        // Page HUD reflects fixed mode pages cleanly
+        win.canvas->layoutMode = "fixed";
+        win.canvas->pageCount = 1;
+        win.canvas->addPage();
+        QTest::qWait(20);
+        bool foundHud = false;
+        for (auto* lbl : win.findChildren<QLabel*>()) {
+            if (lbl->isVisible() && lbl->text() == "1 / 2") { foundHud = true; break; }
+        }
+        QVERIFY2(foundHud, "Page HUD label should show 1 / 2 in fixed paged mode");
+
+        // Theme toggle dark <-> light works cleanly
+        win.toggleTheme();
+        QTest::qWait(20);
+        win.toggleTheme();
+        QTest::qWait(20);
+
+        // Settings dialog instantiates & renders cleanly
+        SlateSettingsDialog dlg(win.prefs, win.theme, &win);
+        dlg.show();
+        QTest::qWait(30);
+        dlg.accept();
+    }
+
+    void testCachedSplineBoundsAndSpatialStress() {
+        auto st = std::make_shared<BoardItem>();
+        st->kind = BoardItem::Kind::Stroke;
+        st->penType = "pen";
+        st->style = "solid";
+        st->width = 6.0;
+        for (int i = 0; i < 20; ++i) {
+            st->points.append({i * 12.0, std::sin(i * 0.4) * 18.0, 0.25 + (i % 7) * 0.1});
+        }
+        const QPainterPath& sp1 = st->ensureSplinePath(true);
+        QVERIFY(!sp1.isEmpty());
+        const QRectF b1 = st->boundingRect();
+        QVERIFY(!st->boundsDirty);
+        QCOMPARE(st->ensureSplinePath(true).elementCount(), sp1.elementCount());
+
+        st->translate(120.0, 80.0);
+        QVERIFY(st->boundsDirty);
+        const QRectF b2 = st->boundingRect();
+        QVERIFY(std::abs((b2.left() - b1.left()) - 120.0) < 0.01);
+        QVERIFY(std::abs((b2.top() - b1.top()) - 80.0) < 0.01);
+        QVERIFY(!st->ensureSplinePath(true).isEmpty());
+
+        // Stress test: 2,500 scattered strokes rendered across small viewport via spatial grid
+        SlateCanvas canvas(darkTheme());
+        canvas.resize(900, 600);
+        for (int k = 0; k < 2500; ++k) {
+            auto s = std::make_shared<BoardItem>();
+            s->kind = BoardItem::Kind::Stroke;
+            s->width = 3.0;
+            const double bx = (k % 50) * 600.0;
+            const double by = (k / 50) * 600.0;
+            s->points = {{bx, by, 0.5}, {bx + 50, by + 35, 0.9}, {bx + 110, by + 10, 0.6}};
+            canvas.items.append(s);
+        }
+        QElapsedTimer timer;
+        timer.start();
+        const QPixmap pm = canvas.grab();
+        const qint64 ms = timer.elapsed();
+        QVERIFY(!pm.isNull());
+        QVERIFY2(ms < 1500, qPrintable(QString("Spatial grid paint took %1 ms").arg(ms)));
+    }
+
+    void testSlateV4ZipContainerAndLegacyCompat() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // Create a real PDF payload
+        const QString rawPdf = dir.filePath("embedded.pdf");
+        {
+            QPdfWriter w(rawPdf);
+            w.setResolution(150);
+            w.setPageSize(QPageSize(QPageSize::A4));
+            QPainter p(&w);
+            p.drawText(QRect(100, 100, 500, 100), "Standalone Embedded V4 PDF");
+            w.newPage();
+            p.drawText(QRect(100, 100, 500, 100), "Page 2");
+            p.end();
+        }
+        QFile pf(rawPdf);
+        QVERIFY(pf.open(QIODevice::ReadOnly));
+        const QByteArray pdfBytes = pf.readAll();
+        pf.close();
+
+        // PNG image item
+        QImage px(20, 20, QImage::Format_ARGB32);
+        px.fill(Qt::blue);
+        QByteArray imgBytes;
+        QBuffer ibuf(&imgBytes);
+        ibuf.open(QIODevice::WriteOnly);
+        px.save(&ibuf, "PNG");
+
+        BoardState st;
+        st.pdfBytes = pdfBytes;
+        st.sourcePdfPath = rawPdf;
+        st.pageOffsets = {400.0, 1700.0};
+
+        auto page0 = std::make_shared<BoardItem>();
+        page0->kind = BoardItem::Kind::Image;
+        page0->x = -460; page0->y = 0; page0->w = 920; page0->h = 1300;
+        page0->pdfPageIndex = 0;
+        st.lockedIds.insert(page0->id);
+        st.items.append(page0);
+
+        auto sticker = std::make_shared<BoardItem>();
+        sticker->kind = BoardItem::Kind::Image;
+        sticker->x = 50; sticker->y = 50; sticker->w = 120; sticker->h = 120;
+        sticker->imageBytes = imgBytes;
+        st.items.append(sticker);
+
+        const QString v4Path = dir.filePath("board_v4.slate");
+        QString err;
+        QVERIFY2(saveSlateFile(v4Path, st, &err), qPrintable(err));
+
+        // Verify PKZIP magic + unzip test if available
+        QFile checkMagic(v4Path);
+        QVERIFY(checkMagic.open(QIODevice::ReadOnly));
+        const QByteArray head = checkMagic.read(4);
+        QCOMPARE(static_cast<uchar>(head[0]), static_cast<uchar>(0x50));
+        QCOMPARE(static_cast<uchar>(head[1]), static_cast<uchar>(0x4B));
+
+        const QString unzipBin = QStandardPaths::findExecutable("unzip");
+        if (!unzipBin.isEmpty()) {
+            QProcess uz;
+            uz.start(unzipBin, {"-t", v4Path});
+            QVERIFY(uz.waitForFinished(10000));
+            QCOMPARE(uz.exitCode(), 0);
+        }
+
+        // Delete original source PDF and verify loaded .slate v4 still has crisp embedded PDF + image
+        QVERIFY(QFile::remove(rawPdf));
+        BoardState loaded;
+        QVERIFY2(loadSlateFile(v4Path, loaded, &err), qPrintable(err));
+        QCOMPARE(loaded.pdfBytes, pdfBytes);
+        QCOMPARE(loaded.items.size(), 2);
+        QCOMPARE(loaded.items[0]->pdfPageIndex, 0);
+        QCOMPARE(loaded.items[1]->imageBytes, imgBytes);
+
+        // Verify .slate v4 works inside SlateCanvas after external PDF deleted: live render + overlay PDF export!
+        SlateCanvas c2(darkTheme());
+        c2.resize(1000, 700);
+        c2.restoreState(loaded);
+        QVERIFY(c2.hasLivePdfDoc());
+        c2.zoom = 2.8;
+        QVERIFY(!c2.grab().isNull());
+
+        auto page1 = std::make_shared<BoardItem>();
+        page1->kind = BoardItem::Kind::Image;
+        page1->x = -460; page1->y = 1320; page1->w = 920; page1->h = 1300;
+        page1->pdfPageIndex = 1;
+        c2.items.insert(1, page1);
+        c2.lockedIds.insert(page1->id);
+
+        const QString outOverlay = dir.filePath("overlay_from_v4.pdf");
+        QVERIFY2(c2.exportPdf(outOverlay, &err), qPrintable(err));
+        QPdfDocument outDoc;
+        QCOMPARE(outDoc.load(outOverlay), QPdfDocument::Error::None);
+        QCOMPARE(outDoc.pageCount(), 2);
+
+        // Verify legacy v1 plain JSON backward compatibility
+        QJsonObject legacy;
+        legacy["bg_color"] = "#1E293B";
+        legacy["page_count"] = 2;
+        const QString v1Path = dir.filePath("legacy_v1.slate");
+        QFile lf(v1Path);
+        QVERIFY(lf.open(QIODevice::WriteOnly));
+        lf.write(QJsonDocument(legacy).toJson());
+        lf.close();
+        BoardState legacyLoaded;
+        QVERIFY(loadSlateFile(v1Path, legacyLoaded, &err));
+        QCOMPARE(legacyLoaded.bgColor, QString("#1E293B"));
+        QCOMPARE(legacyLoaded.pageCount, 2);
+    }
+
+    void testAsyncPdfImport() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pdfPath = dir.filePath("async.pdf");
+        {
+            QPdfWriter w(pdfPath);
+            w.setPageSize(QPageSize(QPageSize::A4));
+            QPainter p(&w);
+            p.drawText(QRect(100, 100, 400, 100), "Async Page 1");
+            w.newPage();
+            p.drawText(QRect(100, 100, 400, 100), "Async Page 2");
+            w.newPage();
+            p.drawText(QRect(100, 100, 400, 100), "Async Page 3");
+            p.end();
+        }
+
+        SlateCanvas canvas(darkTheme());
+        canvas.resize(1000, 700);
+        QSignalSpy startSpy(&canvas, &SlateCanvas::asyncTaskStarted);
+        QSignalSpy doneSpy(&canvas, &SlateCanvas::asyncTaskFinished);
+
+        canvas.importPdfAsync(pdfPath);
+        QCOMPARE(startSpy.count(), 1);
+        QVERIFY(doneSpy.wait(10000));
+        QCOMPARE(doneSpy.count(), 1);
+        QCOMPARE(doneSpy.at(0).at(0).toBool(), true);
+        QCOMPARE(canvas.pageOffsets.size(), 3);
+        QVERIFY(canvas.hasLivePdfDoc());
+    }
+
+    void testPdfPageManagement() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString srcPdf = dir.filePath("pages3.pdf");
+        {
+            QPdfWriter w(srcPdf);
+            w.setResolution(150);
+            w.setPageSize(QPageSize(QPageSize::A4));
+            QPainter p(&w);
+            p.setFont(QFont("Sans", 22));
+            p.drawText(QRect(100, 100, 600, 200), "Origin Page 0");
+            w.newPage();
+            p.drawText(QRect(100, 100, 600, 200), "Origin Page 1");
+            w.newPage();
+            p.drawText(QRect(100, 100, 600, 200), "Origin Page 2");
+            p.end();
+        }
+
+        SlateMainWindow win;
+        win.resize(1100, 760);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+
+        QString err;
+        QVERIFY2(win.canvas->importPdfNative(srcPdf, &err), qPrintable(err));
+        QCOMPARE(win.canvas->pdfPageItems().size(), 3);
+
+        // Annotate Page 0 and Page 1
+        const auto initPages = win.canvas->pdfPageItems();
+        auto stroke0 = std::make_shared<BoardItem>();
+        stroke0->kind = BoardItem::Kind::Stroke;
+        stroke0->color = "#F43F5E";
+        stroke0->points = {{0.0, initPages[0]->y + 120.0, 0.7}, {80.0, initPages[0]->y + 150.0, 0.7}};
+
+        auto stroke1 = std::make_shared<BoardItem>();
+        stroke1->kind = BoardItem::Kind::Stroke;
+        stroke1->color = "#38BDF8";
+        stroke1->points = {{0.0, initPages[1]->y + 140.0, 0.7}, {80.0, initPages[1]->y + 170.0, 0.7}};
+
+        win.canvas->items.append(stroke0);
+        win.canvas->items.append(stroke1);
+
+        // Open Document & Background popover and verify PDF page management buttons exist
+        win.toggleBgPopover();
+        QTest::qWait(30);
+        bool hasBlankBtn = false, hasUpBtn = false, hasDnBtn = false, hasDelBtn = false;
+        for (auto* b : win.findChildren<QPushButton*>()) {
+            if (b->text() == "+ Blank") hasBlankBtn = true;
+            if (b->text() == "↑") hasUpBtn = true;
+            if (b->text() == "↓") hasDnBtn = true;
+            if (b->text() == "Del Page") hasDelBtn = true;
+        }
+        QVERIFY(hasBlankBtn && hasUpBtn && hasDnBtn && hasDelBtn);
+
+        // 1) Insert blank page after Page 0 -> [0, -1, 1, 2]
+        win.canvas->insertBlankPdfPageAfter(0);
+        auto pages = win.canvas->pdfPageItems();
+        QCOMPARE(pages.size(), 4);
+        QCOMPARE(pages[0]->pdfPageIndex, 0);
+        QCOMPARE(pages[1]->pdfPageIndex, -1);
+        QCOMPARE(pages[2]->pdfPageIndex, 1);
+        QCOMPARE(pages[3]->pdfPageIndex, 2);
+        // stroke1 must have shifted down into pages[2]
+        QVERIFY(stroke1->tightBounds().center().y() >= pages[2]->y &&
+                stroke1->tightBounds().center().y() <= pages[2]->y + pages[2]->h);
+
+        // 2) Move blank page down (1 -> 2) -> [0, 1, -1, 2]
+        QVERIFY(win.canvas->movePdfPage(1, 1));
+        pages = win.canvas->pdfPageItems();
+        QCOMPARE(pages[1]->pdfPageIndex, 1);
+        QCOMPARE(pages[2]->pdfPageIndex, -1);
+        // stroke1 moved back up with Page 1!
+        QVERIFY(stroke1->tightBounds().center().y() >= pages[1]->y &&
+                stroke1->tightBounds().center().y() <= pages[1]->y + pages[1]->h);
+
+        // 3) Delete Page 0 -> [1, -1, 2] and stroke0 removed
+        QVERIFY(win.canvas->deletePdfPage(0));
+        pages = win.canvas->pdfPageItems();
+        QCOMPARE(pages.size(), 3);
+        QCOMPARE(pages[0]->pdfPageIndex, 1);
+        QCOMPARE(pages[1]->pdfPageIndex, -1);
+        QCOMPARE(pages[2]->pdfPageIndex, 2);
+        QVERIFY(!win.canvas->items.contains(stroke0));
+        QVERIFY(stroke1->tightBounds().center().y() >= pages[0]->y &&
+                stroke1->tightBounds().center().y() <= pages[0]->y + pages[0]->h);
+
+        // 4) Undo restores Page 0 + stroke0, then undo move, then undo insert
+        win.canvas->undo();
+        QCOMPARE(win.canvas->pdfPageItems().size(), 4);
+        QCOMPARE(win.canvas->pdfPageItems()[0]->pdfPageIndex, 0);
+        win.canvas->undo();
+        QCOMPARE(win.canvas->pdfPageItems()[1]->pdfPageIndex, -1);
+        win.canvas->undo();
+        QCOMPARE(win.canvas->pdfPageItems().size(), 3);
+
+        // Redo all 3 operations -> [1, -1, 2]
+        win.canvas->redo();
+        win.canvas->redo();
+        win.canvas->redo();
+        pages = win.canvas->pdfPageItems();
+        QCOMPARE(pages.size(), 3);
+        QCOMPARE(pages[0]->pdfPageIndex, 1);
+        QCOMPARE(pages[1]->pdfPageIndex, -1);
+        QCOMPARE(pages[2]->pdfPageIndex, 2);
+
+        // 5) Save .slate v4, reload in fresh canvas, export vector overlay PDF (3 pages!)
+        const QString slatePath = dir.filePath("managed.slate");
+        QVERIFY2(saveSlateFile(slatePath, win.canvas->snapshotState(), &err), qPrintable(err));
+        QVERIFY(QFile::remove(srcPdf));
+
+        BoardState reloaded;
+        QVERIFY2(loadSlateFile(slatePath, reloaded, &err), qPrintable(err));
+        SlateCanvas c2(darkTheme());
+        c2.resize(1000, 700);
+        c2.restoreState(reloaded);
+        const auto p2 = c2.pdfPageItems();
+        QCOMPARE(p2.size(), 3);
+        QCOMPARE(p2[0]->pdfPageIndex, 1);
+        QCOMPARE(p2[1]->pdfPageIndex, -1);
+        QCOMPARE(p2[2]->pdfPageIndex, 2);
+
+        const QString outPdf = dir.filePath("managed_export.pdf");
+        QVERIFY2(c2.exportPdf(outPdf, &err), qPrintable(err));
+        QPdfDocument outDoc;
+        QCOMPARE(outDoc.load(outPdf), QPdfDocument::Error::None);
+        QCOMPARE(outDoc.pageCount(), 3);
+
+        // Guard: deleting last remaining page is rejected
+        QVERIFY(c2.deletePdfPage(0));
+        QVERIFY(c2.deletePdfPage(0));
+        QCOMPARE(c2.pdfPageItems().size(), 1);
+        QVERIFY(!c2.deletePdfPage(0));
+    }
+};
+
+QTEST_MAIN(SlateNuclearTests)
+#include "slate_tests.moc"

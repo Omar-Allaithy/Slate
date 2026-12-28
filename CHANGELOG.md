@@ -3,6 +3,20 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-29
+
+### Added
+- **PDF Page Management:** Insert blank pages after the current page (`+ Blank`), reorder pages up/down (`↑` / `↓`, moving annotations along with their page), and delete individual pages (`Del Page`) in **Document & Background**, with full Undo/Redo and `qpdf` vector overlay export support.
+- **Zoom-Adaptive PDF Engine & Async Loading:** Keeps original PDF loaded in memory and renders visible pages on demand up to 3600 px wide in an LRU tile cache; imports PDFs in a background thread with a cancellable progress pill.
+- **`.slate` v4 PKZIP Archive Format:** Stores `board.json` alongside raw binary images and embedded source PDFs (eliminating Base64 bloat while keeping full backward compatibility with v1–v3 `.slate` files).
+- **2D Spatial Grid & Cached Geometry:** Uniform 512 px spatial index and cached item bounds/splines for fast rendering, hit-testing, and erasing on large boards.
+- **Inline Text & Sticky-Note Editor:** On-canvas zoom-scaled `QTextEdit` replacing modal `QInputDialog` popups, plus shape Fill Color swatches, Sticky Note color/size controls, Text size/Bold controls, `Page X / N` HUD, `1–8` color hotkeys, `Ctrl+A`, `Shift+Click`, and `Esc`.
+
+### Fixed
+- **Full SVG & PNG Export Fidelity:** PNG export captures the entire board/pages instead of clipping to the viewport; SVG export includes triangles, diamonds, arrowheads, rainbow strokes, dashed/dotted styles, bold/multi-line text, and embedded images.
+- **Eraser & Resize Accuracy:** Fixed partial-eraser stroke cache invalidation, added fast-swipe interpolation, removed laggy input filtering, and eliminated stroke-padding resize drift.
+- **App Menu & Window Icon:** Embedded the app icon in Qt resources and updated `install.sh` to generate multi-size PNGs and refresh KDE/GTK icon caches.
+
 ## [0.4.0] - 2026-12-28
 
 ### Added

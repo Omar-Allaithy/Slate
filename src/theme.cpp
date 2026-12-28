@@ -358,6 +358,12 @@ QIcon makeIcon(const QString& name, const QColor& color, int size) {
         p.drawLine(QPointF(5.5, 12), QPointF(18.5, 12));
     } else if (name == "minus") {
         p.drawLine(QPointF(5.5, 12), QPointF(18.5, 12));
+    } else if (name == "chevron_left") {
+        p.drawLine(QPointF(15, 6), QPointF(9, 12));
+        p.drawLine(QPointF(9, 12), QPointF(15, 18));
+    } else if (name == "chevron_right") {
+        p.drawLine(QPointF(9, 6), QPointF(15, 12));
+        p.drawLine(QPointF(15, 12), QPointF(9, 18));
     } else if (name == "trash") {
         p.drawLine(QPointF(5, 7), QPointF(19, 7));
         p.drawLine(QPointF(9.5, 7), QPointF(9.5, 4.5));

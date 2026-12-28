@@ -29,6 +29,10 @@
 #include <algorithm>
 #include <cmath>
 
+static void initSlateResources() {
+    Q_INIT_RESOURCE(resources);
+}
+
 namespace slate {
 
 static void clearLayoutRecursive(QLayout* layout) {
@@ -64,7 +68,9 @@ void FloatingCard::paintEvent(QPaintEvent*) {
 }
 
 SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
+    initSlateResources();
     setWindowTitle("Slate");
+    setWindowIcon(QIcon(":/icons/slate-whiteboard.svg"));
     resize(1320, 820);
     setMinimumSize(780, 520);
 
@@ -86,6 +92,7 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
     buildBgPopover();
     buildImageBar();
     buildZoomBar();
+    buildProgressPill();
 
     // Connections
     connect(canvas, &SlateCanvas::canvasClicked, this, [this]() {
@@ -116,6 +123,36 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
         markDirty(true);
     });
     connect(canvas, &SlateCanvas::scrollChanged, this, &SlateMainWindow::syncScrollBar);
+    connect(canvas, &SlateCanvas::pdfPagesChanged, this, [this](int cur, int total) {
+        updatePageHud(cur, total);
+        if (bgPopoverOpen_) QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
+    });
+    connect(canvas, &SlateCanvas::asyncTaskStarted, this, [this](const QString& label) {
+        if (!progressPill_ || !progressLbl_) return;
+        progressLbl_->setText(label);
+        progressPill_->adjustSize();
+        progressPill_->show();
+        progressPill_->raise();
+        relayout();
+    });
+    connect(canvas, &SlateCanvas::importProgress, this, [this](int cur, int total) {
+        if (!progressPill_ || !progressLbl_ || !progressPill_->isVisible()) return;
+        progressLbl_->setText(QString("Loading PDF (%1 / %2)...").arg(cur).arg(total));
+        progressPill_->adjustSize();
+        relayout();
+    });
+    connect(canvas, &SlateCanvas::asyncTaskFinished, this, [this](bool ok, const QString& msg) {
+        if (progressPill_) progressPill_->hide();
+        syncScrollBar();
+        if (!ok && !msg.isEmpty() && msg != "Cancelled") {
+            QMessageBox::warning(this, "PDF Import Failed", msg);
+        }
+    });
+    connect(canvas, &SlateCanvas::inlineEditActive, this, [this](bool active) {
+        for (auto* sc : canvasShortcuts_) {
+            if (sc) sc->setEnabled(!active);
+        }
+    });
     connect(vScroll_, &QScrollBar::valueChanged, this, [this](int val) {
         if (syncingScroll_) return;
         const bool paged = canvas->isPagedMode() || (canvas->hasPdf() && !canvas->pageOffsets.isEmpty());
@@ -131,41 +168,58 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
     });
 
     // Shortcuts
-    auto bindKey = [this](const QString& seq, auto fn) {
+    auto bindKey = [this](const QString& seq, auto fn, bool pauseOnTextEdit = false) {
         auto* sc = new QShortcut(QKeySequence(seq), this);
         connect(sc, &QShortcut::activated, this, fn);
+        if (pauseOnTextEdit) canvasShortcuts_.append(sc);
+        return sc;
     };
-    bindKey("S", [this]() { selectTool("select", false); });
-    bindKey("V", [this]() { selectTool("select", false); });
-    bindKey("M", [this]() { selectTool("pan", false); });
-    bindKey("P", [this]() { selectTool("pen", false); });
-    bindKey("H", [this]() { selectTool("highlighter", false); });
-    bindKey("K", [this]() { selectTool("laser", false); });
-    bindKey("E", [this]() { selectTool("eraser", false); });
-    bindKey("R", [this]() { selectTool("rect", false); });
-    bindKey("O", [this]() { selectTool("ellipse", false); });
-    bindKey("D", [this]() { selectTool("diamond", false); });
-    bindKey("L", [this]() { selectTool("line", false); });
-    bindKey("A", [this]() { selectTool("arrow", false); });
-    bindKey("N", [this]() { selectTool("note", false); });
-    bindKey("T", [this]() { selectTool("text", false); });
-    bindKey("I", [this]() { actionInsertImage(); });
-    bindKey("Ctrl+Z", [this]() { canvas->undo(); });
-    bindKey("Ctrl+Shift+Z", [this]() { canvas->redo(); });
-    bindKey("Ctrl+Y", [this]() { canvas->redo(); });
+    bindKey("S", [this]() { selectTool("select", false); }, true);
+    bindKey("V", [this]() { selectTool("select", false); }, true);
+    bindKey("M", [this]() { selectTool("pan", false); }, true);
+    bindKey("P", [this]() { selectTool("pen", false); }, true);
+    bindKey("H", [this]() { selectTool("highlighter", false); }, true);
+    bindKey("K", [this]() { selectTool("laser", false); }, true);
+    bindKey("E", [this]() { selectTool("eraser", false); }, true);
+    bindKey("R", [this]() { selectTool("rect", false); }, true);
+    bindKey("O", [this]() { selectTool("ellipse", false); }, true);
+    bindKey("D", [this]() { selectTool("diamond", false); }, true);
+    bindKey("L", [this]() { selectTool("line", false); }, true);
+    bindKey("A", [this]() { selectTool("arrow", false); }, true);
+    bindKey("N", [this]() { selectTool("note", false); }, true);
+    bindKey("T", [this]() { selectTool("text", false); }, true);
+    bindKey("I", [this]() { actionInsertImage(); }, true);
+    for (int i = 0; i < 8; ++i) {
+        bindKey(QString::number(i + 1), [this, i]() { selectPaletteColorIndex(i); }, true);
+    }
+    bindKey("Ctrl+A", [this]() {
+        canvas->selectAll();
+        syncToolButtons();
+    }, true);
+    bindKey("Escape", [this]() {
+        if (drawerOpen_) closeDrawer();
+        if (bgPopoverOpen_) toggleBgPopover();
+        canvas->cancelActiveOrSelection();
+    }, true);
+    bindKey("Delete", [this]() { canvas->deleteSelected(); }, true);
+    bindKey("Backspace", [this]() { canvas->deleteSelected(); }, true);
+    bindKey("Ctrl+Z", [this]() { canvas->undo(); }, true);
+    bindKey("Ctrl+Shift+Z", [this]() { canvas->redo(); }, true);
+    bindKey("Ctrl+Y", [this]() { canvas->redo(); }, true);
     bindKey("Ctrl+S", [this]() { actionSaveBoard(false); });
     bindKey("Ctrl+Shift+S", [this]() { actionSaveBoard(true); });
     bindKey("Ctrl+O", [this]() { actionOpenBoard(); });
     bindKey("Ctrl+E", [this]() { actionExportPdf(); });
-    bindKey("Ctrl+C", [this]() { canvas->copySelected(); });
+    bindKey("Ctrl+C", [this]() { canvas->copySelected(); }, true);
     bindKey("Ctrl+X", [this]() {
         canvas->copySelected();
         canvas->deleteSelected();
-    });
-    bindKey("Ctrl+D", [this]() { canvas->duplicateSelected(); });
+    }, true);
+    bindKey("Ctrl+D", [this]() { canvas->duplicateSelected(); }, true);
     bindKey("Ctrl+V", [this]() {
         if (canvas->hasInternalClipboard()) {
             canvas->pasteClipboard();
+            syncToolButtons();
             return;
         }
         const auto* md = QApplication::clipboard()->mimeData();
@@ -259,13 +313,15 @@ void SlateMainWindow::applyDocDefaultsToCanvas() {
     canvas->autoSelectImage = prefs.value("auto_select_image", true).toBool();
     canvas->cursorStyle = prefs.value("cursor_style", "crosshair").toString();
     canvas->updateToolCursor();
+    updatePageHud(canvas->currentPageIdx,
+                  canvas->hasPdf() ? static_cast<int>(canvas->pageOffsets.size()) : (canvas->isPagedMode() ? canvas->pageCount : 0));
 }
 
 void SlateMainWindow::applyTheme(bool updateCanvasBg) {
     theme = prefs.value("theme", "dark").toString() == "light" ? lightTheme() : darkTheme();
     theme = withAccent(theme, prefs.value("accent_color", "#3B82F6").toString());
 
-    for (auto* card : {leftPill_, toolDock_, rightPill_, drawer_, bgPopover_, imageBar_, zoomPill_}) {
+    for (auto* card : {leftPill_, toolDock_, rightPill_, drawer_, bgPopover_, imageBar_, zoomPill_, progressPill_}) {
         if (card) card->setTheme(theme);
     }
     canvas->setTheme(theme, updateCanvasBg);
@@ -291,7 +347,7 @@ void SlateMainWindow::applyTheme(bool updateCanvasBg) {
         "QSlider::handle:horizontal { width: 14px; height: 14px; margin: -5px 0; border-radius: 7px; background: %4; }"
         "QSlider::sub-page:horizontal { background: %4; border-radius: 2px; }"
     ).arg(fg, hov, trackBg, acc);
-    for (auto* card : {leftPill_, rightPill_, zoomPill_, drawer_, imageBar_}) {
+    for (auto* card : {leftPill_, rightPill_, zoomPill_, drawer_, imageBar_, progressPill_}) {
         if (card && card->styleSheet() != qss) card->setStyleSheet(qss);
     }
     if (bgPopover_) {
@@ -325,6 +381,9 @@ void SlateMainWindow::applyTheme(bool updateCanvasBg) {
         zBtns[0]->setIcon(makeIcon("minus", theme.text, 16));
         zBtns[1]->setIcon(makeIcon("plus", theme.text, 16));
     }
+    if (pagePrevBtn_) pagePrevBtn_->setIcon(makeIcon("chevron_left", theme.text, 15));
+    if (pageNextBtn_) pageNextBtn_->setIcon(makeIcon("chevron_right", theme.text, 15));
+    if (pageSep_) pageSep_->setStyleSheet(QString("background: %1;").arg(theme.separator.name(QColor::HexArgb)));
     if (imageBar_ && imageBar_->isVisible()) rebuildImageBar();
 
     syncToolButtons();
@@ -463,7 +522,7 @@ void SlateMainWindow::buildDrawer() {
 
 void SlateMainWindow::populateDrawer() {
     const QString t = canvas->tool;
-    if (t == "pan" || t == "laser" || t == "note" || t == "text") {
+    if (t == "pan" || t == "laser") {
         if (drawerOpen_) closeDrawer();
         return;
     }
@@ -475,6 +534,19 @@ void SlateMainWindow::populateDrawer() {
     auto* lay = new QHBoxLayout(drawer_);
     lay->setContentsMargins(14, 9, 14, 9);
     lay->setSpacing(8);
+
+    auto positionOpenDrawer = [this]() {
+        if (!drawerOpen_) return;
+        const QPoint dockCenter = toolDock_->geometry().center();
+        const int x = std::clamp(dockCenter.x() - drawer_->width() / 2, 12, std::max(12, width() - drawer_->width() - 12));
+        const int y = prefs.value("toolbar_pos", "top").toString() == "bottom"
+                          ? toolDock_->geometry().top() - drawer_->height() - 6
+                          : toolDock_->geometry().bottom() + 6;
+        drawer_->move(x, y);
+        drawer_->raise();
+        drawer_->update();
+        canvas->update();
+    };
 
     if (t == "select") {
         auto addSelChip = [&](const QString& mode, const QString& label) {
@@ -495,22 +567,50 @@ void SlateMainWindow::populateDrawer() {
         lay->invalidate();
         lay->activate();
         drawer_->adjustSize();
-        if (drawerOpen_) {
-            const QPoint dockCenter = toolDock_->geometry().center();
-            const int y = prefs.value("toolbar_pos", "top").toString() == "bottom"
-                              ? toolDock_->geometry().top() - drawer_->height() - 6
-                              : toolDock_->geometry().bottom() + 6;
-            drawer_->move(dockCenter.x() - drawer_->width() / 2, y);
-            drawer_->raise();
-            drawer_->update();
+        positionOpenDrawer();
+        return;
+    }
+
+    if (t == "note") {
+        const auto& pairs = stickyColors();
+        const QString ringOff = theme.isDark ? "rgba(255,255,255,80)" : "rgba(15,23,42,75)";
+        for (int i = 0; i < pairs.size(); ++i) {
+            auto* b = new QToolButton(drawer_);
+            b->setFixedSize(24, 24);
+            const bool sel = (canvas->noteColorIdx % pairs.size()) == i;
+            b->setStyleSheet(QString("QToolButton { background: %1; border-radius: 12px; border: %2px solid %3; padding: 0; }")
+                                 .arg(pairs[i].first, sel ? "2" : "1", sel ? theme.accent.name() : ringOff));
+            connect(b, &QToolButton::clicked, this, [this, i]() {
+                canvas->noteColorIdx = i;
+                QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
+            });
+            lay->addWidget(b);
+            b->show();
         }
+        for (const auto& sp : QVector<std::pair<int, QString>>{{13, "S"}, {15, "M"}, {20, "L"}}) {
+            auto* b = new QToolButton(drawer_);
+            b->setText(sp.second);
+            const bool sel = canvas->noteFontSize == sp.first;
+            b->setStyleSheet(QString("padding: 4px 9px; border-radius: 7px; font-weight: 600; background: %1; color: %2;")
+                                 .arg(sel ? theme.accent.name() : "transparent", sel ? "#FFFFFF" : theme.text.name()));
+            connect(b, &QToolButton::clicked, this, [this, sz = sp.first]() {
+                canvas->noteFontSize = sz;
+                QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
+            });
+            lay->addWidget(b);
+            b->show();
+        }
+        lay->invalidate();
+        lay->activate();
+        drawer_->adjustSize();
+        positionOpenDrawer();
         return;
     }
 
     const bool isHl = (t == "highlighter");
-    const bool isPenLike = (t == "pen" || t == "highlighter" || t == "rainbow" ||
-                            t == "rect" || t == "ellipse" || t == "diamond" ||
-                            t == "triangle" || t == "line" || t == "arrow");
+    const bool isClosedShape = (t == "rect" || t == "ellipse" || t == "diamond" || t == "triangle");
+    const bool isPenLike = (t == "pen" || t == "highlighter" || t == "rainbow" || t == "text" ||
+                            isClosedShape || t == "line" || t == "arrow");
 
     if (isPenLike && t != "rainbow") {
         QVector<QString> swatches;
@@ -554,6 +654,39 @@ void SlateMainWindow::populateDrawer() {
         });
         lay->addWidget(custom);
         custom->show();
+    }
+
+    if (t == "text") {
+        for (int sz : {16, 22, 30, 40}) {
+            auto* b = new QToolButton(drawer_);
+            b->setText(QString::number(sz));
+            const bool sel = canvas->textSize == sz;
+            b->setStyleSheet(QString("padding: 4px 8px; border-radius: 7px; font-weight: 600; background: %1; color: %2;")
+                                 .arg(sel ? theme.accent.name() : "transparent", sel ? "#FFFFFF" : theme.text.name()));
+            connect(b, &QToolButton::clicked, this, [this, sz]() {
+                canvas->textSize = sz;
+                QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
+            });
+            lay->addWidget(b);
+            b->show();
+        }
+        auto* boldBtn = new QToolButton(drawer_);
+        boldBtn->setText("B");
+        boldBtn->setToolTip("Bold text");
+        boldBtn->setStyleSheet(QString("padding: 4px 10px; border-radius: 7px; font-weight: 800; background: %1; color: %2;")
+                                   .arg(canvas->textBold ? theme.accent.name() : "transparent",
+                                        canvas->textBold ? "#FFFFFF" : theme.text.name()));
+        connect(boldBtn, &QToolButton::clicked, this, [this]() {
+            canvas->textBold = !canvas->textBold;
+            QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
+        });
+        lay->addWidget(boldBtn);
+        boldBtn->show();
+        lay->invalidate();
+        lay->activate();
+        drawer_->adjustSize();
+        positionOpenDrawer();
+        return;
     }
 
     if (isHl) {
@@ -609,12 +742,70 @@ void SlateMainWindow::populateDrawer() {
         auto* opSlider = new QSlider(Qt::Horizontal, drawer_);
         opSlider->setRange(15, 100);
         opSlider->setValue(qRound(canvas->strokeOpacity * 100.0));
-        opSlider->setFixedWidth(78);
+        opSlider->setFixedWidth(72);
         connect(opSlider, &QSlider::valueChanged, this, [this](int v) {
             canvas->strokeOpacity = v / 100.0;
         });
         lay->addWidget(opSlider);
         opSlider->show();
+
+        if (isClosedShape) {
+            auto* sep = new QWidget(drawer_);
+            sep->setFixedSize(1, 20);
+            sep->setStyleSheet(QString("background: %1;").arg(theme.separator.name(QColor::HexArgb)));
+            lay->addWidget(sep);
+            sep->show();
+
+            auto* fillLbl = new QLabel("Fill", drawer_);
+            fillLbl->setStyleSheet("font-size: 11px; font-weight: 600;");
+            lay->addWidget(fillLbl);
+            fillLbl->show();
+
+            const QString ringOff = theme.isDark ? "rgba(255,255,255,80)" : "rgba(15,23,42,75)";
+            auto* noneFill = new QToolButton(drawer_);
+            noneFill->setText("∅");
+            noneFill->setFixedSize(22, 22);
+            noneFill->setToolTip("No Fill");
+            const bool isNone = canvas->fillColor.isEmpty();
+            noneFill->setStyleSheet(QString("QToolButton { border-radius: 11px; border: %1px solid %2; font-weight: 700; color: %3; padding: 0; }")
+                                        .arg(isNone ? "2" : "1", isNone ? theme.accent.name() : ringOff, theme.text.name()));
+            connect(noneFill, &QToolButton::clicked, this, [this]() {
+                canvas->fillColor.clear();
+                QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
+            });
+            lay->addWidget(noneFill);
+            noneFill->show();
+
+            for (const QString& hex : QStringList{"#3B82F6", "#10B981", "#F59E0B", "#F43F5E"}) {
+                auto* fb = new QToolButton(drawer_);
+                fb->setFixedSize(20, 20);
+                const bool sel = canvas->fillColor.compare(hex, Qt::CaseInsensitive) == 0;
+                fb->setStyleSheet(QString("QToolButton { background: %1; border-radius: 10px; border: %2px solid %3; padding: 0; }")
+                                      .arg(hex, sel ? "2" : "1", sel ? theme.accent.name() : ringOff));
+                connect(fb, &QToolButton::clicked, this, [this, hex]() {
+                    canvas->fillColor = hex;
+                    QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
+                });
+                lay->addWidget(fb);
+                fb->show();
+            }
+            auto* custFill = new QToolButton(drawer_);
+            custFill->setText("+");
+            custFill->setFixedSize(20, 20);
+            custFill->setToolTip("Custom Fill Color");
+            custFill->setStyleSheet(QString("color: %1; font-weight: 700; border-radius: 10px; border: 1px dashed %2; padding: 0;")
+                                        .arg(theme.text.name(), theme.textMuted.name()));
+            connect(custFill, &QToolButton::clicked, this, [this]() {
+                const QColor c = QColorDialog::getColor(QColor(canvas->fillColor.isEmpty() ? canvas->strokeColor : canvas->fillColor),
+                                                        this, "Pick Shape Fill Color", QColorDialog::ShowAlphaChannel);
+                if (c.isValid()) {
+                    canvas->fillColor = c.name(QColor::HexArgb);
+                    populateDrawer();
+                }
+            });
+            lay->addWidget(custFill);
+            custFill->show();
+        }
     } else if (t == "eraser") {
         auto* lbl = new QLabel(QString("Size: %1 px").arg(qRound(canvas->eraserRadius)), drawer_);
         lbl->setStyleSheet(QString("color: %1; font-weight: 600;").arg(theme.text.name()));
@@ -635,31 +826,23 @@ void SlateMainWindow::populateDrawer() {
     lay->invalidate();
     lay->activate();
     drawer_->adjustSize();
-    if (drawerOpen_) {
-        const QPoint dockCenter = toolDock_->geometry().center();
-        const int y = prefs.value("toolbar_pos", "top").toString() == "bottom"
-                          ? toolDock_->geometry().top() - drawer_->height() - 6
-                          : toolDock_->geometry().bottom() + 6;
-        drawer_->move(dockCenter.x() - drawer_->width() / 2, y);
-        drawer_->raise();
-        drawer_->update();
-        canvas->update();
-    }
+    positionOpenDrawer();
 }
 
 void SlateMainWindow::openDrawer() {
     const QString t = canvas->tool;
-    if (t == "pan" || t == "laser" || t == "note" || t == "text") {
+    if (t == "pan" || t == "laser") {
         closeDrawer();
         return;
     }
     drawerOpen_ = true;
     populateDrawer();
     const QPoint dockCenter = toolDock_->geometry().center();
+    const int targetX = std::clamp(dockCenter.x() - drawer_->width() / 2, 12, std::max(12, width() - drawer_->width() - 12));
     const int targetY = prefs.value("toolbar_pos", "top").toString() == "bottom"
                             ? toolDock_->geometry().top() - drawer_->height() - 6
                             : toolDock_->geometry().bottom() + 6;
-    const QRect endRect(dockCenter.x() - drawer_->width() / 2, targetY, drawer_->width(), drawer_->height());
+    const QRect endRect(targetX, targetY, drawer_->width(), drawer_->height());
     const QRect startRect(endRect.x(), targetY - 12, endRect.width(), endRect.height());
     drawer_->setGeometry(startRect);
     drawer_->show();
@@ -698,7 +881,7 @@ void SlateMainWindow::selectTool(const QString& key, bool openDrawerIfSame) {
     canvas->markCursorDirty();
     syncToolButtons();
     if (wasOpen) {
-        if (key == "pan" || key == "laser" || key == "note" || key == "text") {
+        if (key == "pan" || key == "laser") {
             closeDrawer();
         } else {
             populateDrawer();
@@ -741,11 +924,11 @@ void SlateMainWindow::rebuildBgPopoverContent() {
 
     // PDF section (only shown when a PDF is loaded on the canvas)
     if (canvas->hasPdf()) {
+        const int totalPdf = static_cast<int>(canvas->pageOffsets.size());
+        const int curPdf = std::clamp(canvas->currentPageIdx, 0, std::max(0, totalPdf - 1));
+
         auto* pdfRow = new QHBoxLayout();
-        auto* pdfLbl = new QLabel(QString("PDF loaded (%1 %2)")
-                                      .arg(canvas->pageOffsets.size())
-                                      .arg(canvas->pageOffsets.size() == 1 ? "page" : "pages"),
-                                  bgPopover_);
+        auto* pdfLbl = new QLabel(QString("PDF: Page %1 / %2").arg(curPdf + 1).arg(std::max(1, totalPdf)), bgPopover_);
         pdfLbl->setStyleSheet(QString("font-size: 12px; color: %1; font-weight: 600;").arg(fg));
         auto* rmPdf = new QPushButton("Remove PDF", bgPopover_);
         rmPdf->setStyleSheet("QPushButton { background: rgba(244,63,94,38); color: #F43F5E; border: 1px solid rgba(244,63,94,90); border-radius: 7px; padding: 4px 10px; font-size: 12px; font-weight: 600; }");
@@ -757,6 +940,48 @@ void SlateMainWindow::rebuildBgPopoverContent() {
         pdfRow->addStretch();
         pdfRow->addWidget(rmPdf);
         lay->addLayout(pdfRow);
+
+        auto* pmRow = new QHBoxLayout();
+        pmRow->setSpacing(6);
+        auto* addBlankBtn = makeChip("+ Blank", false);
+        addBlankBtn->setToolTip("Insert blank page after current page");
+        connect(addBlankBtn, &QPushButton::clicked, this, [this]() {
+            canvas->insertBlankPdfPageAfter(canvas->currentPageIdx);
+            canvas->jumpToPage(canvas->currentPageIdx);
+        });
+
+        auto* upBtn = makeChip("↑", false);
+        upBtn->setToolTip("Move current page up");
+        upBtn->setEnabled(curPdf > 0);
+        connect(upBtn, &QPushButton::clicked, this, [this]() {
+            if (canvas->movePdfPage(canvas->currentPageIdx, -1)) {
+                canvas->jumpToPage(canvas->currentPageIdx);
+            }
+        });
+
+        auto* dnBtn = makeChip("↓", false);
+        dnBtn->setToolTip("Move current page down");
+        dnBtn->setEnabled(curPdf + 1 < totalPdf);
+        connect(dnBtn, &QPushButton::clicked, this, [this]() {
+            if (canvas->movePdfPage(canvas->currentPageIdx, 1)) {
+                canvas->jumpToPage(canvas->currentPageIdx);
+            }
+        });
+
+        auto* delPageBtn = makeChip("Del Page", false);
+        delPageBtn->setToolTip("Delete current page");
+        delPageBtn->setEnabled(totalPdf > 1);
+        connect(delPageBtn, &QPushButton::clicked, this, [this]() {
+            if (canvas->deletePdfPage(canvas->currentPageIdx)) {
+                canvas->jumpToPage(canvas->currentPageIdx);
+            }
+        });
+
+        pmRow->addWidget(addBlankBtn);
+        pmRow->addWidget(upBtn);
+        pmRow->addWidget(dnBtn);
+        pmRow->addWidget(delPageBtn);
+        lay->addLayout(pmRow);
     }
 
     // Layout switcher
@@ -769,6 +994,8 @@ void SlateMainWindow::rebuildBgPopoverContent() {
         connect(b, &QPushButton::clicked, this, [this, k = lp.first]() {
             canvas->layoutMode = k;
             canvas->resetView();
+            updatePageHud(canvas->currentPageIdx,
+                          canvas->hasPdf() ? static_cast<int>(canvas->pageOffsets.size()) : (canvas->isPagedMode() ? canvas->pageCount : 0));
             QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
         });
         layRow->addWidget(b);
@@ -1054,7 +1281,90 @@ void SlateMainWindow::buildZoomBar() {
     lay->addWidget(minus);
     lay->addWidget(zoomLbl_);
     lay->addWidget(plus);
+
+    pageSep_ = new QWidget(zoomPill_);
+    pageSep_->setFixedSize(1, 18);
+    pageSep_->setStyleSheet(QString("background: %1;").arg(theme.separator.name(QColor::HexArgb)));
+    pagePrevBtn_ = new QToolButton(zoomPill_);
+    pagePrevBtn_->setIcon(makeIcon("chevron_left", theme.text, 15));
+    pagePrevBtn_->setFixedSize(24, 26);
+    pagePrevBtn_->setToolTip("Previous Page");
+    connect(pagePrevBtn_, &QToolButton::clicked, this, [this]() {
+        canvas->jumpToPage(canvas->currentPageIdx - 1);
+    });
+    pageHudLbl_ = new QLabel("1 / 1", zoomPill_);
+    pageHudLbl_->setAlignment(Qt::AlignCenter);
+    pageHudLbl_->setStyleSheet("font-size: 12px; font-weight: 600; padding: 0 4px;");
+    pageNextBtn_ = new QToolButton(zoomPill_);
+    pageNextBtn_->setIcon(makeIcon("chevron_right", theme.text, 15));
+    pageNextBtn_->setFixedSize(24, 26);
+    pageNextBtn_->setToolTip("Next Page");
+    connect(pageNextBtn_, &QToolButton::clicked, this, [this]() {
+        canvas->jumpToPage(canvas->currentPageIdx + 1);
+    });
+
+    lay->addWidget(pageSep_);
+    lay->addWidget(pagePrevBtn_);
+    lay->addWidget(pageHudLbl_);
+    lay->addWidget(pageNextBtn_);
+    updatePageHud(0, 0);
     zoomPill_->adjustSize();
+}
+
+void SlateMainWindow::buildProgressPill() {
+    progressPill_ = new FloatingCard(theme, 13.0, this);
+    auto* lay = new QHBoxLayout(progressPill_);
+    lay->setContentsMargins(12, 6, 10, 6);
+    lay->setSpacing(8);
+    progressLbl_ = new QLabel("Working...", progressPill_);
+    progressLbl_->setStyleSheet("font-size: 12px; font-weight: 600;");
+    auto* cancelBtn = new QToolButton(progressPill_);
+    cancelBtn->setText("Cancel");
+    cancelBtn->setStyleSheet("QToolButton { color: #F43F5E; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 6px; }");
+    connect(cancelBtn, &QToolButton::clicked, canvas, &SlateCanvas::cancelAsyncTask);
+    lay->addWidget(progressLbl_);
+    lay->addWidget(cancelBtn);
+    progressPill_->adjustSize();
+    progressPill_->hide();
+}
+
+void SlateMainWindow::updatePageHud(int cur, int total) {
+    if (!pageHudLbl_ || !pagePrevBtn_ || !pageNextBtn_ || !pageSep_) return;
+    const bool showPages = total > 0;
+    pageSep_->setVisible(showPages);
+    pagePrevBtn_->setVisible(showPages);
+    pageHudLbl_->setVisible(showPages);
+    pageNextBtn_->setVisible(showPages);
+    if (showPages) {
+        pageHudLbl_->setText(QString("%1 / %2").arg(std::clamp(cur, 0, total - 1) + 1).arg(total));
+    }
+    zoomPill_->adjustSize();
+}
+
+void SlateMainWindow::selectPaletteColorIndex(int idx) {
+    const QString t = canvas->tool;
+    if (t == "note") {
+        const auto& pairs = stickyColors();
+        if (idx >= 0 && idx < pairs.size()) {
+            canvas->noteColorIdx = idx;
+            if (drawerOpen_) populateDrawer();
+        }
+        return;
+    }
+    const bool isHl = (t == "highlighter");
+    QVector<QString> swatches;
+    const QString palKey = isHl ? "highlighter_palette" : "pen_palette";
+    if (prefs.contains(palKey)) {
+        for (const auto& s : prefs.value(palKey).toStringList()) swatches.append(s);
+    }
+    if (swatches.isEmpty()) {
+        swatches = isHl ? highlighterSwatches() : (theme.isDark ? penSwatchesDark() : penSwatchesLight());
+    }
+    if (idx < 0 || idx >= swatches.size()) return;
+    if (isHl) canvas->highlighterColor = swatches[idx];
+    else canvas->strokeColor = swatches[idx];
+    canvas->updateToolCursor();
+    if (drawerOpen_) populateDrawer();
 }
 
 void SlateMainWindow::toggleTheme() {
@@ -1161,6 +1471,10 @@ void SlateMainWindow::relayout() {
         bgPopover_->move(w - bgPopover_->width() - 18, rightPill_->geometry().bottom() + 8);
     }
 
+    if (progressPill_ && progressPill_->isVisible()) {
+        progressPill_->move(w - progressPill_->width() - 16, h - progressPill_->height() - 16);
+    }
+
     vScroll_->setGeometry(w - 14, 72, 12, h - 92);
     syncScrollBar();
 }
@@ -1214,10 +1528,7 @@ void SlateMainWindow::actionNewBoard() {
 void SlateMainWindow::openFile(const QString& path) {
     if (path.isEmpty() || !QFileInfo::exists(path)) return;
     if (path.endsWith(".pdf", Qt::CaseInsensitive)) {
-        QString err;
-        if (!canvas->importPdfNative(path, &err)) {
-            QMessageBox::warning(this, "PDF Import Failed", err);
-        }
+        canvas->importPdfAsync(path);
         return;
     }
     BoardState state;
@@ -1264,10 +1575,7 @@ void SlateMainWindow::actionRemovePdf() {
 void SlateMainWindow::actionImportPdf() {
     const QString path = QFileDialog::getOpenFileName(this, "Import PDF", "", "PDF Files (*.pdf)");
     if (path.isEmpty()) return;
-    QString err;
-    if (!canvas->importPdfNative(path, &err)) {
-        QMessageBox::warning(this, "PDF Import Failed", err);
-    }
+    canvas->importPdfAsync(path);
 }
 
 void SlateMainWindow::actionInsertImage() {

@@ -1,0 +1,5 @@
+<RCC>
+  <qresource prefix="/">
+    <file alias="icons/slate-whiteboard.svg">packaging/slate-whiteboard.svg</file>
+  </qresource>
+</RCC>

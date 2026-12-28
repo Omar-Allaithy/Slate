@@ -6,8 +6,8 @@
 #include <QDropEvent>
 #include <QEnterEvent>
 #include <QFileInfo>
-#include <QInputDialog>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPageLayout>
@@ -22,11 +22,17 @@
 #include <QStandardPaths>
 #include <QTabletEvent>
 #include <QTemporaryFile>
+#include <QTextEdit>
+#include <QThread>
 #include <QWheelEvent>
 #include <algorithm>
 #include <cmath>
 
 namespace slate {
+
+static inline quint64 packCellKey(qint32 gx, qint32 gy) {
+    return (static_cast<quint64>(static_cast<quint32>(gx)) << 32) | static_cast<quint32>(gy);
+}
 
 static double distPointToSegment(double px, double py, double x1, double y1, double x2, double y2) {
     const double dx = x2 - x1;
@@ -44,7 +50,7 @@ static Qt::PenStyle toQtPenStyle(const QString& s) {
 }
 
 SlateCanvas::SlateCanvas(const ThemePalette& theme, QWidget* parent)
-    : QWidget(parent), theme_(theme), bgColor(theme.defaultCanvasBg) {
+    : QWidget(parent), theme_(theme), bgColor(theme.defaultCanvasBg), pdfTileCache_(131072) {
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     setAcceptDrops(true);
@@ -71,6 +77,92 @@ SlateCanvas::SlateCanvas(const ThemePalette& theme, QWidget* parent)
     snapTimer_.setSingleShot(true);
     snapTimer_.setInterval(380);
     connect(&snapTimer_, &QTimer::timeout, this, &SlateCanvas::trySnapActiveStroke);
+}
+
+SlateCanvas::~SlateCanvas() {
+    asyncCancel_ = true;
+    clearPdfDoc();
+}
+
+void SlateCanvas::clearPdfDoc() {
+    pdfTileCache_.clear();
+    if (pdfDoc_) {
+        pdfDoc_->close();
+        pdfDoc_.reset();
+    }
+    if (pdfDocBuffer_) {
+        pdfDocBuffer_->close();
+        pdfDocBuffer_.reset();
+    }
+    pdfBytes_.clear();
+}
+
+void SlateCanvas::loadPdfDocFromBytes(const QByteArray& bytes) {
+    clearPdfDoc();
+    if (bytes.isEmpty()) return;
+    pdfBytes_ = bytes;
+    pdfDocBuffer_ = std::make_unique<QBuffer>();
+    pdfDocBuffer_->setData(pdfBytes_);
+    pdfDocBuffer_->open(QIODevice::ReadOnly);
+    pdfDoc_ = std::make_unique<QPdfDocument>();
+    pdfDoc_->load(pdfDocBuffer_.get());
+    if (pdfDoc_->error() != QPdfDocument::Error::None || pdfDoc_->pageCount() <= 0) {
+        pdfDoc_.reset();
+        pdfDocBuffer_.reset();
+    }
+}
+
+bool SlateCanvas::hasLivePdfDoc() const {
+    return pdfDoc_ && pdfDoc_->pageCount() > 0;
+}
+
+void SlateCanvas::ensureSpatialIndex() const {
+    if (!spatialDirty_) return;
+    spatialGrid_.clear();
+    largeSpatialIndices_.clear();
+    for (int idx = 0; idx < items.size(); ++idx) {
+        const auto& it = items[idx];
+        if (!it) continue;
+        const QRectF r = it->boundingRect();
+        if (r.isEmpty()) continue;
+        const qint32 x0 = static_cast<qint32>(std::floor(r.left() / kSpatialCell));
+        const qint32 x1 = static_cast<qint32>(std::floor(r.right() / kSpatialCell));
+        const qint32 y0 = static_cast<qint32>(std::floor(r.top() / kSpatialCell));
+        const qint32 y1 = static_cast<qint32>(std::floor(r.bottom() / kSpatialCell));
+        const qint64 cells = static_cast<qint64>(x1 - x0 + 1) * static_cast<qint64>(y1 - y0 + 1);
+        if (cells > 64) {
+            largeSpatialIndices_.append(idx);
+            continue;
+        }
+        for (qint32 gy = y0; gy <= y1; ++gy) {
+            for (qint32 gx = x0; gx <= x1; ++gx) {
+                spatialGrid_[packCellKey(gx, gy)].append(idx);
+            }
+        }
+    }
+    spatialDirty_ = false;
+}
+
+QVector<int> SlateCanvas::querySpatialIndices(const QRectF& worldRect) const {
+    ensureSpatialIndex();
+    QSet<int> seen;
+    for (int idx : largeSpatialIndices_) seen.insert(idx);
+    const qint32 x0 = static_cast<qint32>(std::floor(worldRect.left() / kSpatialCell));
+    const qint32 x1 = static_cast<qint32>(std::floor(worldRect.right() / kSpatialCell));
+    const qint32 y0 = static_cast<qint32>(std::floor(worldRect.top() / kSpatialCell));
+    const qint32 y1 = static_cast<qint32>(std::floor(worldRect.bottom() / kSpatialCell));
+    for (qint32 gy = y0; gy <= y1; ++gy) {
+        for (qint32 gx = x0; gx <= x1; ++gx) {
+            const auto it = spatialGrid_.constFind(packCellKey(gx, gy));
+            if (it == spatialGrid_.cend()) continue;
+            for (int idx : it.value()) seen.insert(idx);
+        }
+    }
+    QVector<int> out;
+    out.reserve(seen.size());
+    for (int idx : seen) out.append(idx);
+    std::sort(out.begin(), out.end());
+    return out;
 }
 
 void SlateCanvas::setTheme(const ThemePalette& theme, bool updateBg) {
@@ -217,6 +309,7 @@ void SlateCanvas::setZoom(double newZoom, const QPointF* anchorScreen) {
     zoom = newZoom;
     offset = QPointF(anchor.x() - worldBefore.x() * zoom, anchor.y() - worldBefore.y() * zoom);
     updateToolCursor();
+    syncInlineEditorGeometry();
     emit zoomChanged(zoom);
     emit scrollChanged();
     update();
@@ -236,6 +329,7 @@ void SlateCanvas::resetView() {
     } else {
         offset = QPointF(width() * 0.5, height() * 0.5);
     }
+    syncInlineEditorGeometry();
     emit zoomChanged(zoom);
     emit scrollChanged();
     update();
@@ -254,6 +348,7 @@ QVector<QRectF> SlateCanvas::getPageRects() const {
 }
 
 void SlateCanvas::addPage() {
+    pushUndo();
     pageCount = std::max(1, pageCount) + 1;
     emit pdfPagesChanged(currentPageIdx, pageCount);
     emit scrollChanged();
@@ -263,6 +358,7 @@ void SlateCanvas::addPage() {
 
 void SlateCanvas::removeLastPage() {
     if (pageCount <= 1) return;
+    pushUndo();
     pageCount -= 1;
     currentPageIdx = std::min(currentPageIdx, pageCount - 1);
     emit pdfPagesChanged(currentPageIdx, pageCount);
@@ -279,14 +375,205 @@ void SlateCanvas::removePdf() {
     }), items.end());
     lockedIds.clear();
     pageOffsets.clear();
+    sourcePdfPath.clear();
+    clearPdfDoc();
     mode = "board";
     currentPageIdx = 0;
     selectedIds.clear();
+    markSpatialDirty();
     emit selectionChanged(0);
     emit pdfPagesChanged(0, isPagedMode() ? pageCount : 0);
     emit scrollChanged();
     emit boardModified();
     update();
+}
+
+QVector<std::shared_ptr<BoardItem>> SlateCanvas::pdfPageItems() const {
+    QVector<std::shared_ptr<BoardItem>> out;
+    for (const auto& it : items) {
+        if (it && lockedIds.contains(it->id) && it->kind == BoardItem::Kind::Image) {
+            out.append(it);
+        }
+    }
+    std::sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+        return a->y < b->y;
+    });
+    return out;
+}
+
+void SlateCanvas::rebuildPageOffsets() {
+    pageOffsets.clear();
+    const auto pages = pdfPageItems();
+    pageOffsets.reserve(pages.size());
+    for (const auto& pg : pages) {
+        pageOffsets.append(pg->y + pg->h * 0.5);
+    }
+}
+
+void SlateCanvas::insertBlankPdfPageAfter(int idx) {
+    const auto pages = pdfPageItems();
+    if (pages.isEmpty()) return;
+    const int after = std::clamp(idx, -1, static_cast<int>(pages.size()) - 1);
+    const auto& ref = pages[std::max(0, after)];
+    const double newW = ref->w;
+    const double newH = ref->h;
+    const double newX = ref->x;
+    const double newY = (after < 0) ? pages[0]->y : (ref->y + ref->h + kPageGap);
+    const double shift = newH + kPageGap;
+
+    pushUndo();
+
+    for (const auto& it : items) {
+        if (!it) continue;
+        if (lockedIds.contains(it->id)) {
+            if (it->y >= newY - kPageGap * 0.5) {
+                it->translate(0.0, shift);
+            }
+        } else {
+            const double cy = it->tightBounds().center().y();
+            if (cy >= newY - kPageGap * 0.5) {
+                it->translate(0.0, shift);
+            }
+        }
+    }
+
+    auto blank = std::make_shared<BoardItem>();
+    blank->kind = BoardItem::Kind::Image;
+    blank->x = newX;
+    blank->y = newY;
+    blank->w = newW;
+    blank->h = newH;
+    blank->opacity = 1.0;
+    blank->pdfPageIndex = -1;
+
+    int insertPos = items.indexOf(ref);
+    if (insertPos >= 0 && after >= 0) insertPos += 1;
+    else if (insertPos < 0) insertPos = 0;
+    items.insert(insertPos, blank);
+    lockedIds.insert(blank->id);
+
+    rebuildPageOffsets();
+    markSpatialDirty();
+    currentPageIdx = after + 1;
+    emit pdfPagesChanged(currentPageIdx, static_cast<int>(pageOffsets.size()));
+    emit scrollChanged();
+    emit boardModified();
+    update();
+}
+
+bool SlateCanvas::deletePdfPage(int idx) {
+    const auto pages = pdfPageItems();
+    if (pages.size() <= 1 || idx < 0 || idx >= pages.size()) return false;
+
+    const auto target = pages[idx];
+    const double topBand = target->y - kPageGap * 0.5;
+    const double botBand = target->y + target->h + kPageGap * 0.5;
+    const double shift = target->h + kPageGap;
+
+    pushUndo();
+
+    items.erase(std::remove_if(items.begin(), items.end(), [&](const auto& it) {
+        if (!it) return true;
+        if (it->id == target->id) return true;
+        if (!lockedIds.contains(it->id)) {
+            const double cy = it->tightBounds().center().y();
+            if (cy >= topBand && cy <= botBand) return true;
+        }
+        return false;
+    }), items.end());
+    lockedIds.remove(target->id);
+
+    for (const auto& it : items) {
+        if (!it) continue;
+        if (lockedIds.contains(it->id)) {
+            if (it->y > target->y) it->translate(0.0, -shift);
+        } else {
+            if (it->tightBounds().center().y() > botBand) it->translate(0.0, -shift);
+        }
+    }
+
+    selectedIds.clear();
+    rebuildPageOffsets();
+    markSpatialDirty();
+    currentPageIdx = std::clamp(idx, 0, std::max(0, static_cast<int>(pageOffsets.size()) - 1));
+    emit selectionChanged(0);
+    emit pdfPagesChanged(currentPageIdx, static_cast<int>(pageOffsets.size()));
+    emit scrollChanged();
+    emit boardModified();
+    update();
+    return true;
+}
+
+bool SlateCanvas::movePdfPage(int idx, int delta) {
+    const int other = idx + delta;
+    const auto pages = pdfPageItems();
+    if (idx < 0 || idx >= pages.size() || other < 0 || other >= pages.size() || idx == other) {
+        return false;
+    }
+
+    const int topIdx = std::min(idx, other);
+    const int botIdx = std::max(idx, other);
+    // Support multi-step moves cleanly via adjacent swaps, or single step directly
+    if (botIdx - topIdx > 1) {
+        pushUndo();
+        const int step = (other > idx) ? 1 : -1;
+        // Temporarily perform adjacent swaps without extra undo pushes by applying directly
+        int cur = idx;
+        while (cur != other) {
+            const auto curPages = pdfPageItems();
+            const int aIdx = std::min(cur, cur + step);
+            const int bIdx = std::max(cur, cur + step);
+            const auto A = curPages[aIdx];
+            const auto B = curPages[bIdx];
+            const double topBandA = A->y - kPageGap * 0.5;
+            const double botBandA = A->y + A->h + kPageGap * 0.5;
+            const double topBandB = B->y - kPageGap * 0.5;
+            const double botBandB = B->y + B->h + kPageGap * 0.5;
+            const double shiftA = B->h + kPageGap;
+            const double shiftB = -(A->h + kPageGap);
+            for (const auto& it : items) {
+                if (!it) continue;
+                if (it == A) it->translate(0.0, shiftA);
+                else if (it == B) it->translate(0.0, shiftB);
+                else if (!lockedIds.contains(it->id)) {
+                    const double cy = it->tightBounds().center().y();
+                    if (cy >= topBandA && cy <= botBandA) it->translate(0.0, shiftA);
+                    else if (cy >= topBandB && cy <= botBandB) it->translate(0.0, shiftB);
+                }
+            }
+            cur += step;
+        }
+    } else {
+        const auto A = pages[topIdx];
+        const auto B = pages[botIdx];
+        const double topBandA = A->y - kPageGap * 0.5;
+        const double botBandA = A->y + A->h + kPageGap * 0.5;
+        const double topBandB = B->y - kPageGap * 0.5;
+        const double botBandB = B->y + B->h + kPageGap * 0.5;
+        const double shiftA = B->h + kPageGap;
+        const double shiftB = -(A->h + kPageGap);
+
+        pushUndo();
+        for (const auto& it : items) {
+            if (!it) continue;
+            if (it == A) it->translate(0.0, shiftA);
+            else if (it == B) it->translate(0.0, shiftB);
+            else if (!lockedIds.contains(it->id)) {
+                const double cy = it->tightBounds().center().y();
+                if (cy >= topBandA && cy <= botBandA) it->translate(0.0, shiftA);
+                else if (cy >= topBandB && cy <= botBandB) it->translate(0.0, shiftB);
+            }
+        }
+    }
+
+    rebuildPageOffsets();
+    markSpatialDirty();
+    currentPageIdx = other;
+    emit pdfPagesChanged(currentPageIdx, static_cast<int>(pageOffsets.size()));
+    emit scrollChanged();
+    emit boardModified();
+    update();
+    return true;
 }
 
 void SlateCanvas::jumpToPage(int idx) {
@@ -308,6 +595,7 @@ void SlateCanvas::jumpToPage(int idx) {
 
 void SlateCanvas::scrollBy(double dxScreen, double dyScreen) {
     offset += QPointF(dxScreen, dyScreen);
+    syncInlineEditorGeometry();
     updateCurrentPageFromScroll();
     emit scrollChanged();
     update();
@@ -349,16 +637,27 @@ SlateCanvas::UndoSnapshot SlateCanvas::makeSnapshot() const {
     }
     snap.lockedIds = lockedIds;
     snap.pageOffsets = pageOffsets;
+    snap.pageCount = pageCount;
+    snap.currentPageIdx = currentPageIdx;
+    snap.layoutMode = layoutMode;
     return snap;
 }
 
 void SlateCanvas::applySnapshot(const UndoSnapshot& snap) {
     items = snap.items;
+    for (const auto& it : items) {
+        if (it) it->invalidateGeometry();
+    }
     lockedIds = snap.lockedIds;
     pageOffsets = snap.pageOffsets;
+    pageCount = std::max(1, snap.pageCount);
+    if (!snap.layoutMode.isEmpty()) layoutMode = snap.layoutMode;
+    currentPageIdx = std::clamp(snap.currentPageIdx, 0,
+                                std::max(0, (hasPdf() ? static_cast<int>(pageOffsets.size()) : pageCount) - 1));
     selectedIds.clear();
+    markSpatialDirty();
     emit selectionChanged(0);
-    emit pdfPagesChanged(0, hasPdf() ? static_cast<int>(pageOffsets.size()) : (isPagedMode() ? pageCount : 0));
+    emit pdfPagesChanged(currentPageIdx, hasPdf() ? static_cast<int>(pageOffsets.size()) : (isPagedMode() ? pageCount : 0));
     emit scrollChanged();
     emit boardModified();
     update();
@@ -383,15 +682,20 @@ void SlateCanvas::redo() {
 }
 
 void SlateCanvas::clearBoard() {
-    if (items.isEmpty()) return;
+    if (inlineEditor_) commitInlineEdit(true);
+    if (items.isEmpty() && lockedIds.isEmpty()) return;
     pushUndo();
     items.clear();
     selectedIds.clear();
     lockedIds.clear();
     pageOffsets.clear();
+    sourcePdfPath.clear();
+    clearPdfDoc();
     currentPageIdx = 0;
+    markSpatialDirty();
     emit selectionChanged(0);
-    emit pdfPagesChanged(0, 0);
+    emit pdfPagesChanged(0, isPagedMode() ? pageCount : 0);
+    emit scrollChanged();
     emit boardModified();
     update();
 }
@@ -403,9 +707,59 @@ void SlateCanvas::deleteSelected() {
         return it && selectedIds.contains(it->id) && !lockedIds.contains(it->id);
     }), items.end());
     selectedIds.clear();
+    markSpatialDirty();
     emit selectionChanged(0);
     emit boardModified();
     update();
+}
+
+void SlateCanvas::selectAll() {
+    if (inlineEditor_) return;
+    selectedIds.clear();
+    for (const auto& it : items) {
+        if (it && !lockedIds.contains(it->id)) selectedIds.insert(it->id);
+    }
+    if (!selectedIds.isEmpty() && tool != "select") {
+        tool = "select";
+        updateToolCursor(true);
+        emit temporaryToolChanged(QString());
+    }
+    emit selectionChanged(static_cast<int>(selectedIds.size()));
+    update();
+}
+
+void SlateCanvas::clearSelection() {
+    if (selectedIds.isEmpty()) return;
+    selectedIds.clear();
+    emit selectionChanged(0);
+    update();
+}
+
+void SlateCanvas::cancelActiveOrSelection() {
+    if (inlineEditor_) {
+        commitInlineEdit(true);
+        return;
+    }
+    bool cancelled = false;
+    if (activeStroke_) {
+        snapTimer_.stop();
+        activeStroke_.reset();
+        cancelled = true;
+    }
+    if (activeShape_) {
+        activeShape_.reset();
+        cancelled = true;
+    }
+    if (marqueeActive_) {
+        marqueeActive_ = false;
+        lassoPoints_.clear();
+        cancelled = true;
+    }
+    if (cancelled) {
+        update();
+        return;
+    }
+    clearSelection();
 }
 
 void SlateCanvas::copySelected() {
@@ -435,6 +789,7 @@ void SlateCanvas::pasteClipboard() {
     }
     tool = "select";
     updateToolCursor(true);
+    markSpatialDirty();
     emit selectionChanged(static_cast<int>(selectedIds.size()));
     emit boardModified();
     update();
@@ -475,6 +830,7 @@ void SlateCanvas::bringSelectedToFront() {
         else rest.append(it);
     }
     items = rest + moved;
+    markSpatialDirty();
     emit boardModified();
     update();
 }
@@ -490,6 +846,7 @@ void SlateCanvas::sendSelectedToBack() {
         else rest.append(it);
     }
     items = locked + moved + rest;
+    markSpatialDirty();
     emit boardModified();
     update();
 }
@@ -541,6 +898,7 @@ void SlateCanvas::insertImageBytes(const QByteArray& bytes, const QString&) {
     item->imageBytes = bytes;
     item->cachedImage = img;
     items.append(item);
+    markSpatialDirty();
 
     if (autoSelectImage) {
         selectedIds.clear();
@@ -561,15 +919,24 @@ void SlateCanvas::insertImageFile(const QString& path) {
 }
 
 bool SlateCanvas::importPdfNative(const QString& path, QString* errOut) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (errOut) *errOut = f.errorString();
+        return false;
+    }
+    const QByteArray raw = f.readAll();
+
+    QBuffer buf;
+    buf.setData(raw);
+    buf.open(QIODevice::ReadOnly);
     QPdfDocument doc;
-    const auto err = doc.load(path);
-    if (err != QPdfDocument::Error::None || doc.pageCount() <= 0) {
+    doc.load(&buf);
+    if (doc.error() != QPdfDocument::Error::None || doc.pageCount() <= 0) {
         if (errOut) *errOut = "Could not open PDF document";
         return false;
     }
 
     pushUndo();
-    // Replace any previously imported PDF pages while keeping user whiteboard drawings
     if (!lockedIds.isEmpty()) {
         items.erase(std::remove_if(items.begin(), items.end(), [&](const auto& it) {
             return it && lockedIds.contains(it->id);
@@ -579,6 +946,7 @@ bool SlateCanvas::importPdfNative(const QString& path, QString* errOut) {
     pageOffsets.clear();
     selectedIds.clear();
     sourcePdfPath = QFileInfo(path).absoluteFilePath();
+    loadPdfDocFromBytes(raw);
     mode = "board";
 
     double yCursor = 0.0;
@@ -590,18 +958,6 @@ bool SlateCanvas::importPdfNative(const QString& path, QString* errOut) {
         const int pxW = std::max(100, static_cast<int>(ptSize.width() * scale));
         const int pxH = std::max(100, static_cast<int>(ptSize.height() * scale));
 
-        const QImage rendered = doc.render(i, QSize(pxW, pxH));
-        QImage whitePage(pxW, pxH, QImage::Format_RGB32);
-        whitePage.fill(Qt::white);
-        {
-            QPainter wp(&whitePage);
-            wp.drawImage(0, 0, rendered);
-        }
-        QByteArray jpgBytes;
-        QBuffer buf(&jpgBytes);
-        buf.open(QIODevice::WriteOnly);
-        whitePage.save(&buf, "JPEG", 92);
-
         auto item = std::make_shared<BoardItem>();
         item->kind = BoardItem::Kind::Image;
         item->x = -pxW * 0.5;
@@ -609,29 +965,143 @@ bool SlateCanvas::importPdfNative(const QString& path, QString* errOut) {
         item->w = pxW;
         item->h = pxH;
         item->opacity = 1.0;
-        item->imageBytes = jpgBytes;
-        item->cachedImage = whitePage;
+        item->pdfPageIndex = i;
 
         items.append(item);
         lockedIds.insert(item->id);
         pageOffsets.append(yCursor + pxH * 0.5);
         yCursor += pxH + kPageGap;
-
-        emit importProgress(i + 1, total);
-        QApplication::processEvents();
     }
 
+    markSpatialDirty();
     currentPageIdx = 0;
     if (!pageOffsets.isEmpty()) {
         zoom = std::clamp((width() - 120.0) / 960.0, 0.35, 1.4);
         offset = QPointF(width() * 0.5, 86.0);
     }
+    emit importProgress(total, total);
     emit pdfPagesChanged(0, total);
     emit zoomChanged(zoom);
     emit scrollChanged();
     emit boardModified();
     update();
     return true;
+}
+
+void SlateCanvas::cancelAsyncTask() {
+    asyncCancel_ = true;
+}
+
+void SlateCanvas::importPdfAsync(const QString& path) {
+    if (asyncRunning_) return;
+    asyncCancel_ = false;
+    asyncRunning_ = true;
+    emit asyncTaskStarted(QStringLiteral("Loading PDF..."));
+
+    auto* thread = QThread::create([this, path]() {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            const QString err = f.errorString();
+            QMetaObject::invokeMethod(this, [this, err]() {
+                asyncRunning_ = false;
+                emit asyncTaskFinished(false, err);
+            }, Qt::QueuedConnection);
+            return;
+        }
+        const QByteArray raw = f.readAll();
+        if (asyncCancel_) {
+            QMetaObject::invokeMethod(this, [this]() {
+                asyncRunning_ = false;
+                emit asyncTaskFinished(false, QStringLiteral("Cancelled"));
+            }, Qt::QueuedConnection);
+            return;
+        }
+
+        QBuffer buf;
+        buf.setData(raw);
+        buf.open(QIODevice::ReadOnly);
+        QPdfDocument doc;
+        doc.load(&buf);
+        if (doc.error() != QPdfDocument::Error::None || doc.pageCount() <= 0) {
+            QMetaObject::invokeMethod(this, [this]() {
+                asyncRunning_ = false;
+                emit asyncTaskFinished(false, QStringLiteral("Could not open PDF document"));
+            }, Qt::QueuedConnection);
+            return;
+        }
+
+        const int total = doc.pageCount();
+        QVector<QSizeF> sizes;
+        sizes.reserve(total);
+        for (int i = 0; i < total; ++i) {
+            if (asyncCancel_) {
+                QMetaObject::invokeMethod(this, [this]() {
+                    asyncRunning_ = false;
+                    emit asyncTaskFinished(false, QStringLiteral("Cancelled"));
+                }, Qt::QueuedConnection);
+                return;
+            }
+            const QSizeF ptSize = doc.pagePointSize(i);
+            const double targetW = 920.0;
+            const double scale = ptSize.width() > 0 ? (targetW / ptSize.width()) : 1.5;
+            sizes.append(QSizeF(std::max(100.0, ptSize.width() * scale),
+                                std::max(100.0, ptSize.height() * scale)));
+            if ((i & 7) == 0 || i + 1 == total) {
+                QMetaObject::invokeMethod(this, [this, cur = i + 1, total]() {
+                    emit importProgress(cur, total);
+                }, Qt::QueuedConnection);
+            }
+        }
+
+        QMetaObject::invokeMethod(this, [this, path, raw, sizes]() {
+            asyncRunning_ = false;
+            pushUndo();
+            if (!lockedIds.isEmpty()) {
+                items.erase(std::remove_if(items.begin(), items.end(), [&](const auto& it) {
+                    return it && lockedIds.contains(it->id);
+                }), items.end());
+            }
+            lockedIds.clear();
+            pageOffsets.clear();
+            selectedIds.clear();
+            sourcePdfPath = QFileInfo(path).absoluteFilePath();
+            loadPdfDocFromBytes(raw);
+            mode = "board";
+
+            double yCursor = 0.0;
+            const int total = sizes.size();
+            for (int i = 0; i < total; ++i) {
+                const double pxW = sizes[i].width();
+                const double pxH = sizes[i].height();
+                auto item = std::make_shared<BoardItem>();
+                item->kind = BoardItem::Kind::Image;
+                item->x = -pxW * 0.5;
+                item->y = yCursor;
+                item->w = pxW;
+                item->h = pxH;
+                item->opacity = 1.0;
+                item->pdfPageIndex = i;
+                items.append(item);
+                lockedIds.insert(item->id);
+                pageOffsets.append(yCursor + pxH * 0.5);
+                yCursor += pxH + kPageGap;
+            }
+            markSpatialDirty();
+            currentPageIdx = 0;
+            if (!pageOffsets.isEmpty()) {
+                zoom = std::clamp((width() - 120.0) / 960.0, 0.35, 1.4);
+                offset = QPointF(width() * 0.5, 86.0);
+            }
+            emit pdfPagesChanged(0, total);
+            emit zoomChanged(zoom);
+            emit scrollChanged();
+            emit boardModified();
+            update();
+            emit asyncTaskFinished(true, QString());
+        }, Qt::QueuedConnection);
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    thread->start();
 }
 
 void SlateCanvas::renderSceneForPdf(QPainter& p, const QRectF& worldRect, bool drawBackground) const {
@@ -643,42 +1113,136 @@ void SlateCanvas::renderSceneForPdf(QPainter& p, const QRectF& worldRect, bool d
         p.fillRect(worldRect, bgColor);
         paintPatternInWorldRect(p, worldRect);
     }
-    for (const auto& it : items) {
-        if (!it) continue;
-        if (!it->boundingRect().intersects(worldRect.adjusted(-40, -40, 40, 40))) continue;
-        paintItem(p, *it, false);
+    for (int idx : querySpatialIndices(worldRect.adjusted(-40, -40, 40, 40))) {
+        if (idx < 0 || idx >= items.size()) continue;
+        const auto& it = items[idx];
+        if (!it || !it->boundingRect().intersects(worldRect.adjusted(-40, -40, 40, 40))) continue;
+        paintItem(p, *it, false, true);
     }
     p.restore();
 }
 
 bool SlateCanvas::exportPdf(const QString& path, QString* errOut) {
     const bool exportingPdfDoc = hasPdf();
+    QVector<std::shared_ptr<BoardItem>> pageItems;
     QVector<QRectF> pages;
     if (exportingPdfDoc) {
-        for (const auto& it : items) {
-            if (it && lockedIds.contains(it->id)) pages.append(it->boundingRect());
-        }
+        pageItems = pdfPageItems();
+        pages.reserve(pageItems.size());
+        for (const auto& it : pageItems) pages.append(it->boundingRect());
     } else if (isPagedMode()) {
         pages = getPageRects();
     }
 
-    // True vector PDF overlay export via qpdf: keeps original text selectable, crisp, and tiny!
+    // True vector PDF overlay export via qpdf (supports reordered, deleted, and inserted blank pages!)
     const QString qpdfBin = QStandardPaths::findExecutable("qpdf");
-    if (exportingPdfDoc && !sourcePdfPath.isEmpty() && QFileInfo::exists(sourcePdfPath) && !qpdfBin.isEmpty()) {
+    QString overlaySourcePath;
+    QTemporaryFile embeddedSrcTmp;
+    if (exportingPdfDoc && !pdfBytes_.isEmpty()) {
+        embeddedSrcTmp.setFileTemplate(QFileInfo(path).absolutePath() + "/.slate_src_XXXXXX.pdf");
+        embeddedSrcTmp.setAutoRemove(true);
+        if (embeddedSrcTmp.open()) {
+            embeddedSrcTmp.write(pdfBytes_);
+            embeddedSrcTmp.close();
+            overlaySourcePath = embeddedSrcTmp.fileName();
+        }
+    } else if (exportingPdfDoc && !sourcePdfPath.isEmpty() && QFileInfo::exists(sourcePdfPath)) {
+        overlaySourcePath = sourcePdfPath;
+    }
+
+    if (exportingPdfDoc && !overlaySourcePath.isEmpty() && !qpdfBin.isEmpty() && !pageItems.isEmpty()) {
         QPdfDocument srcDoc;
-        if (srcDoc.load(sourcePdfPath) == QPdfDocument::Error::None && srcDoc.pageCount() == pages.size() && pages.size() > 0) {
+        if (srcDoc.load(overlaySourcePath) == QPdfDocument::Error::None && srcDoc.pageCount() > 0) {
+            bool isIdentity = (pageItems.size() == srcDoc.pageCount());
+            bool hasBlankPages = false;
+            for (int i = 0; i < pageItems.size(); ++i) {
+                const int pIdx = pageItems[i]->pdfPageIndex;
+                if (pIdx < 0 || pIdx >= srcDoc.pageCount()) {
+                    hasBlankPages = true;
+                    isIdentity = false;
+                } else if (pIdx != i) {
+                    isIdentity = false;
+                }
+            }
+
+            auto pagePointSizeFor = [&](int i) -> QSizeF {
+                const int pIdx = pageItems[i]->pdfPageIndex;
+                if (pIdx >= 0 && pIdx < srcDoc.pageCount()) return srcDoc.pagePointSize(pIdx);
+                return QSizeF(pageItems[i]->w * 72.0 / 96.0, pageItems[i]->h * 72.0 / 96.0);
+            };
+
+            QString basePdfPath = overlaySourcePath;
+            QTemporaryFile blankTmpFile;
+            QTemporaryFile assembledTmpFile;
+            bool baseReady = isIdentity;
+
+            if (!isIdentity) {
+                QString blankPdfPath;
+                if (hasBlankPages) {
+                    blankTmpFile.setFileTemplate(QFileInfo(path).absolutePath() + "/.slate_blanks_XXXXXX.pdf");
+                    blankTmpFile.setAutoRemove(true);
+                    if (blankTmpFile.open()) {
+                        blankPdfPath = blankTmpFile.fileName();
+                        blankTmpFile.close();
+                        QPdfWriter bw(blankPdfPath);
+                        bw.setResolution(72);
+                        bw.setPageMargins(QMarginsF(0, 0, 0, 0));
+                        bool firstBlank = true;
+                        QPainter bp;
+                        for (int i = 0; i < pageItems.size(); ++i) {
+                            if (pageItems[i]->pdfPageIndex >= 0 && pageItems[i]->pdfPageIndex < srcDoc.pageCount()) continue;
+                            bw.setPageSize(QPageSize(pagePointSizeFor(i), QPageSize::Point));
+                            if (firstBlank) {
+                                bp.begin(&bw);
+                                firstBlank = false;
+                            } else {
+                                bw.newPage();
+                            }
+                            if (bp.isActive()) {
+                                bp.fillRect(bw.pageLayout().paintRectPixels(bw.resolution()), Qt::white);
+                            }
+                        }
+                        if (bp.isActive()) bp.end();
+                    }
+                }
+
+                assembledTmpFile.setFileTemplate(QFileInfo(path).absolutePath() + "/.slate_base_XXXXXX.pdf");
+                assembledTmpFile.setAutoRemove(true);
+                if (assembledTmpFile.open()) {
+                    basePdfPath = assembledTmpFile.fileName();
+                    assembledTmpFile.close();
+
+                    QStringList qArgs = {"--empty", "--pages"};
+                    int blankCursor = 1;
+                    for (int i = 0; i < pageItems.size(); ++i) {
+                        const int pIdx = pageItems[i]->pdfPageIndex;
+                        if (pIdx >= 0 && pIdx < srcDoc.pageCount()) {
+                            qArgs << overlaySourcePath << QString::number(pIdx + 1);
+                        } else if (!blankPdfPath.isEmpty()) {
+                            qArgs << blankPdfPath << QString::number(blankCursor++);
+                        }
+                    }
+                    qArgs << "--" << basePdfPath;
+                    QProcess qAssemble;
+                    qAssemble.start(qpdfBin, qArgs);
+                    if (qAssemble.waitForFinished(120000) && qAssemble.exitCode() == 0 &&
+                        QFileInfo::exists(basePdfPath) && QFileInfo(basePdfPath).size() > 0) {
+                        baseReady = true;
+                    }
+                }
+            }
+
             QTemporaryFile overlayFile;
             overlayFile.setFileTemplate(QFileInfo(path).absolutePath() + "/.slate_overlay_XXXXXX.pdf");
             overlayFile.setAutoRemove(true);
-            if (overlayFile.open()) {
+            if (baseReady && overlayFile.open()) {
                 const QString overlayPath = overlayFile.fileName();
                 overlayFile.close();
 
                 QPdfWriter ow(overlayPath);
                 ow.setResolution(150);
                 ow.setPageMargins(QMarginsF(0, 0, 0, 0));
-                const QSizeF firstPt = srcDoc.pagePointSize(0);
-                ow.setPageSize(QPageSize(firstPt, QPageSize::Point));
+                ow.setPageSize(QPageSize(pagePointSizeFor(0), QPageSize::Point));
 
                 QPainter op(&ow);
                 if (op.isActive()) {
@@ -686,7 +1250,7 @@ bool SlateCanvas::exportPdf(const QString& path, QString* errOut) {
                     op.setRenderHint(QPainter::SmoothPixmapTransform, true);
                     for (int i = 0; i < pages.size(); ++i) {
                         if (i > 0) {
-                            ow.setPageSize(QPageSize(srcDoc.pagePointSize(i), QPageSize::Point));
+                            ow.setPageSize(QPageSize(pagePointSizeFor(i), QPageSize::Point));
                             ow.newPage();
                         }
                         const QRectF pr = pages[i];
@@ -699,17 +1263,19 @@ bool SlateCanvas::exportPdf(const QString& path, QString* errOut) {
                         op.scale(sx, sy);
                         op.translate(-pr.left(), -pr.top());
                         op.setClipRect(pr, Qt::IntersectClip);
-                        for (const auto& it : items) {
+                        for (int idx : querySpatialIndices(pr.adjusted(-20, -20, 20, 20))) {
+                            if (idx < 0 || idx >= items.size()) continue;
+                            const auto& it = items[idx];
                             if (!it || lockedIds.contains(it->id)) continue;
                             if (!it->boundingRect().intersects(pr.adjusted(-20, -20, 20, 20))) continue;
-                            paintItem(op, *it, false);
+                            paintItem(op, *it, false, true);
                         }
                         op.restore();
                     }
                     op.end();
 
                     QProcess qpdf;
-                    qpdf.start(qpdfBin, {sourcePdfPath, "--overlay", overlayPath, "--", path});
+                    qpdf.start(qpdfBin, {basePdfPath, "--overlay", overlayPath, "--", path});
                     if (qpdf.waitForFinished(120000) && qpdf.exitCode() == 0 && QFileInfo::exists(path) && QFileInfo(path).size() > 0) {
                         return true;
                     }
@@ -811,15 +1377,52 @@ bool SlateCanvas::exportPdf(const QString& path, QString* errOut) {
 }
 
 bool SlateCanvas::exportPng(const QString& path, QString* errOut) {
-    QImage img(size() * devicePixelRatioF(), QImage::Format_ARGB32_Premultiplied);
-    img.setDevicePixelRatio(devicePixelRatioF());
-    img.fill(bgColor);
+    QRectF targetRect;
+    bool first = true;
+    if (hasPdf()) {
+        for (const auto& it : items) {
+            if (!it || !lockedIds.contains(it->id)) continue;
+            const QRectF r = it->tightBounds();
+            if (first) { targetRect = r; first = false; }
+            else targetRect = targetRect.united(r);
+        }
+    } else if (isPagedMode()) {
+        for (const auto& pr : getPageRects()) {
+            if (first) { targetRect = pr; first = false; }
+            else targetRect = targetRect.united(pr);
+        }
+    } else {
+        for (const auto& it : items) {
+            if (!it) continue;
+            const QRectF r = it->boundingRect();
+            if (r.isEmpty()) continue;
+            if (first) { targetRect = r; first = false; }
+            else targetRect = targetRect.united(r);
+        }
+        if (!first) targetRect = targetRect.adjusted(-48.0, -48.0, 48.0, 48.0);
+    }
+    if (first || targetRect.isEmpty()) {
+        targetRect = visibleWorldRect();
+    }
+
+    constexpr double kMaxPx = 8192.0;
+    const double maxSide = std::max(1.0, std::max(targetRect.width(), targetRect.height()));
+    const double scale = std::min(2.0, kMaxPx / maxSide);
+    const int pxW = std::max(1, qRound(targetRect.width() * scale));
+    const int pxH = std::max(1, qRound(targetRect.height() * scale));
+
+    QImage img(pxW, pxH, QImage::Format_ARGB32_Premultiplied);
+    if (img.isNull()) {
+        if (errOut) *errOut = "Image too large to allocate PNG";
+        return false;
+    }
+    img.fill(hasPdf() ? Qt::white : bgColor);
     QPainter p(&img);
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    p.translate(offset);
-    p.scale(zoom, zoom);
-    renderSceneForPdf(p, visibleWorldRect(), true);
+    p.scale(scale, scale);
+    p.translate(-targetRect.topLeft());
+    renderSceneForPdf(p, targetRect, !hasPdf());
     p.end();
     if (!img.save(path, "PNG")) {
         if (errOut) *errOut = "Failed to save PNG";
@@ -844,6 +1447,7 @@ BoardState SlateCanvas::snapshotState() const {
     s.pageOffsets = pageOffsets;
     s.lockedIds = lockedIds;
     s.sourcePdfPath = sourcePdfPath;
+    s.pdfBytes = pdfBytes_;
     s.camX = offset.x();
     s.camY = offset.y();
     s.zoom = zoom;
@@ -852,6 +1456,9 @@ BoardState SlateCanvas::snapshotState() const {
 
 void SlateCanvas::restoreState(const BoardState& state) {
     items = state.items;
+    for (const auto& it : items) {
+        if (it) it->invalidateGeometry();
+    }
     bgColor = QColor(state.bgColor);
     bgPattern = state.bgPattern;
     gridSpacing = state.gridSpacing;
@@ -865,14 +1472,43 @@ void SlateCanvas::restoreState(const BoardState& state) {
     pageOffsets = state.pageOffsets;
     lockedIds = state.lockedIds;
     sourcePdfPath = state.sourcePdfPath;
+    if (!state.pdfBytes.isEmpty()) {
+        loadPdfDocFromBytes(state.pdfBytes);
+    } else if (!sourcePdfPath.isEmpty() && QFileInfo::exists(sourcePdfPath)) {
+        QFile pf(sourcePdfPath);
+        if (pf.open(QIODevice::ReadOnly)) loadPdfDocFromBytes(pf.readAll());
+        else clearPdfDoc();
+    } else {
+        clearPdfDoc();
+    }
+    // Tag legacy v3 locked PDF pages with pageIndex when PDF source is recovered from disk
+    if (hasLivePdfDoc() && state.pdfBytes.isEmpty()) {
+        bool anyTagged = false;
+        for (const auto& it : items) {
+            if (it && lockedIds.contains(it->id) && it->pdfPageIndex >= 0) {
+                anyTagged = true;
+                break;
+            }
+        }
+        if (!anyTagged) {
+            int pg = 0;
+            for (const auto& it : items) {
+                if (it && lockedIds.contains(it->id) && it->kind == BoardItem::Kind::Image) {
+                    if (pg < pdfDoc_->pageCount()) it->pdfPageIndex = pg;
+                    ++pg;
+                }
+            }
+        }
+    }
     offset = QPointF(state.camX, state.camY);
     zoom = std::clamp(state.zoom, 0.15, 6.0);
     selectedIds.clear();
     undoStack_.clear();
     redoStack_.clear();
+    markSpatialDirty();
     emit selectionChanged(0);
     emit zoomChanged(zoom);
-    emit pdfPagesChanged(0, mode == "pdf" ? static_cast<int>(pageOffsets.size()) : pageCount);
+    emit pdfPagesChanged(currentPageIdx, hasPdf() ? static_cast<int>(pageOffsets.size()) : (isPagedMode() ? pageCount : 0));
     emit scrollChanged();
     emit boardModified();
     update();
@@ -948,24 +1584,6 @@ void SlateCanvas::paintStroke(QPainter& p, const BoardItem& it, double alphaMul)
     const Qt::PenJoinStyle join = isHighlighter ? Qt::BevelJoin : Qt::RoundJoin;
     p.setBrush(Qt::NoBrush);
 
-    auto buildPath = [&]() {
-        QPainterPath path;
-        path.moveTo(it.points[0].x, it.points[0].y);
-        if (smoothInk && it.points.size() >= 3) {
-            for (int i = 1; i < it.points.size() - 1; ++i) {
-                const QPointF mid((it.points[i].x + it.points[i + 1].x) * 0.5,
-                                  (it.points[i].y + it.points[i + 1].y) * 0.5);
-                path.quadTo(it.points[i].x, it.points[i].y, mid.x(), mid.y());
-            }
-            path.lineTo(it.points.last().x, it.points.last().y);
-        } else {
-            for (int i = 1; i < it.points.size(); ++i) {
-                path.lineTo(it.points[i].x, it.points[i].y);
-            }
-        }
-        return path;
-    };
-
     if (it.penType == "rainbow" && !isFadingPreview) {
         for (int i = 1; i < it.points.size(); ++i) {
             QColor rc = QColor::fromHsvF(std::fmod(i * 0.028, 1.0), 0.85, 1.0, it.opacity * alphaMul);
@@ -975,22 +1593,31 @@ void SlateCanvas::paintStroke(QPainter& p, const BoardItem& it, double alphaMul)
             p.setPen(QPen(rc, w, Qt::SolidLine, cap, join));
             p.drawLine(QPointF(it.points[i - 1].x, it.points[i - 1].y), QPointF(it.points[i].x, it.points[i].y));
         }
-    } else if (isHighlighter || it.style != "solid" || isFadingPreview || !pressureSensitivity) {
-        // Single unified path avoids double-blended dots/balls when translucent or previewing erase
-        if (it.penType == "rainbow" && isFadingPreview) {
-            QColor fadeCol(148, 163, 184);
-            fadeCol.setAlphaF(std::clamp(it.opacity * alphaMul, 0.0, 1.0));
-            p.setPen(QPen(fadeCol, it.width, toQtPenStyle(it.style), cap, join));
-        } else {
-            p.setPen(QPen(col, it.width, toQtPenStyle(it.style), cap, join));
-        }
-        p.drawPath(buildPath());
     } else {
-        // Variable-pressure smooth segments (opaque solid ink)
-        for (int i = 1; i < it.points.size(); ++i) {
-            const double w = std::max(0.8, it.width * (0.45 + 0.85 * it.points[i].pressure));
-            p.setPen(QPen(col, w, Qt::SolidLine, cap, join));
-            p.drawLine(QPointF(it.points[i - 1].x, it.points[i - 1].y), QPointF(it.points[i].x, it.points[i].y));
+        bool uniformPressure = !pressureSensitivity;
+        if (!uniformPressure && it.points.size() >= 2) {
+            double minP = it.points[0].pressure, maxP = it.points[0].pressure;
+            for (const auto& pt : it.points) {
+                minP = std::min(minP, pt.pressure);
+                maxP = std::max(maxP, pt.pressure);
+            }
+            uniformPressure = ((maxP - minP) < 0.04);
+        }
+        if (isHighlighter || it.style != "solid" || isFadingPreview || uniformPressure) {
+            if (it.penType == "rainbow" && isFadingPreview) {
+                QColor fadeCol(148, 163, 184);
+                fadeCol.setAlphaF(std::clamp(it.opacity * alphaMul, 0.0, 1.0));
+                p.setPen(QPen(fadeCol, it.width, toQtPenStyle(it.style), cap, join));
+            } else {
+                p.setPen(QPen(col, it.width, toQtPenStyle(it.style), cap, join));
+            }
+            p.drawPath(it.ensureSplinePath(smoothInk));
+        } else {
+            for (int i = 1; i < it.points.size(); ++i) {
+                const double w = std::max(0.8, it.width * (0.45 + 0.85 * it.points[i].pressure));
+                p.setPen(QPen(col, w, Qt::SolidLine, cap, join));
+                p.drawLine(QPointF(it.points[i - 1].x, it.points[i - 1].y), QPointF(it.points[i].x, it.points[i].y));
+            }
         }
     }
     p.restore();
@@ -1067,11 +1694,45 @@ void SlateCanvas::paintText(QPainter& p, const BoardItem& it, double alphaMul) c
     f.setBold(it.bold);
     p.setFont(f);
     const QRectF r = it.boundingRect();
-    p.drawText(r, Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, it.text);
+    p.drawText(r, Qt::AlignLeft | Qt::AlignTop, it.text);
     p.restore();
 }
 
-void SlateCanvas::paintItem(QPainter& p, const BoardItem& it, bool isPreview) const {
+const QImage& SlateCanvas::resolveItemImage(const BoardItem& it, bool forExport) const {
+    if (it.pdfPageIndex >= 0 && pdfDoc_ && it.pdfPageIndex < pdfDoc_->pageCount()) {
+        // Quantize width to discrete LOD buckets so zoom/pinch stays razor-sharp without thrashing cache
+        const double dpr = forExport ? 2.2 : std::clamp(zoom * devicePixelRatioF(), 0.45, 4.0);
+        const int wantW = std::clamp(qRound(it.w * dpr), 360, 3600);
+        int bucketW = 3600;
+        for (int tier : {480, 920, 1440, 2100, 2800, 3600}) {
+            if (wantW <= tier) { bucketW = tier; break; }
+        }
+        const int bucketH = std::max(100, qRound(it.h * (bucketW / std::max(1.0, it.w))));
+        const QString key = QString("%1_%2").arg(it.pdfPageIndex).arg(bucketW);
+        if (QImage* cached = pdfTileCache_.object(key)) {
+            return *cached;
+        }
+        const QImage rendered = pdfDoc_->render(it.pdfPageIndex, QSize(bucketW, bucketH));
+        if (!rendered.isNull()) {
+            auto* pageImg = new QImage(bucketW, bucketH, QImage::Format_RGB32);
+            pageImg->fill(Qt::white);
+            {
+                QPainter wp(pageImg);
+                wp.drawImage(0, 0, rendered);
+            }
+            const int costKb = std::max(1, static_cast<int>(pageImg->sizeInBytes() / 1024));
+            if (pdfTileCache_.insert(key, pageImg, costKb)) {
+                return *pdfTileCache_.object(key);
+            }
+            it.cachedImage = *pageImg;
+            delete pageImg;
+            return it.cachedImage;
+        }
+    }
+    return it.ensureImage();
+}
+
+void SlateCanvas::paintItem(QPainter& p, const BoardItem& it, bool isPreview, bool forExport) const {
     const double alphaMul = isPreview ? 0.25 : 1.0;
     switch (it.kind) {
         case BoardItem::Kind::Stroke: paintStroke(p, it, alphaMul); break;
@@ -1079,22 +1740,20 @@ void SlateCanvas::paintItem(QPainter& p, const BoardItem& it, bool isPreview) co
         case BoardItem::Kind::Note: paintNote(p, it, alphaMul); break;
         case BoardItem::Kind::Text: paintText(p, it, alphaMul); break;
         case BoardItem::Kind::Image: {
-            const QImage& img = it.ensureImage();
+            const QImage& img = resolveItemImage(it, forExport);
+            p.save();
+            p.setPen(Qt::NoPen);
+            p.setBrush(Qt::NoBrush);
+            p.setCompositionMode(QPainter::CompositionMode_SourceOver);
+            if (lockedIds.contains(it.id)) {
+                p.setOpacity(1.0);
+                p.fillRect(QRectF(it.x, it.y, it.w, it.h), Qt::white);
+            }
             if (!img.isNull()) {
-                p.save();
-                // Explicit opaque pen/brush reset so QPdfWriter never leaks prior alpha
-                p.setPen(Qt::NoPen);
-                p.setBrush(Qt::NoBrush);
-                p.setCompositionMode(QPainter::CompositionMode_SourceOver);
-                if (lockedIds.contains(it.id)) {
-                    // Always back locked PDF pages with solid white paper in dark & light themes
-                    p.setOpacity(1.0);
-                    p.fillRect(QRectF(it.x, it.y, it.w, it.h), Qt::white);
-                }
                 p.setOpacity(std::clamp(it.opacity * alphaMul, 0.0, 1.0));
                 p.drawImage(QRectF(it.x, it.y, it.w, it.h), img);
-                p.restore();
             }
+            p.restore();
             break;
         }
     }
@@ -1171,16 +1830,33 @@ void SlateCanvas::paintTaperedTrail(QPainter& p, const QVector<TrailPoint>& trai
 }
 
 QRectF SlateCanvas::selectedBounds() const {
-    QRectF bounds;
     bool first = true;
+    double minX = 0.0, maxX = 0.0, minY = 0.0, maxY = 0.0;
     for (const auto& it : items) {
         if (!it || !selectedIds.contains(it->id) || lockedIds.contains(it->id)) continue;
-        const QRectF r = it->boundingRect();
-        if (r.isEmpty()) continue;
-        if (first) { bounds = r; first = false; }
-        else bounds = bounds.united(r);
+        const QRectF r = it->tightBounds();
+        if (r.isNull() && it->kind == BoardItem::Kind::Stroke) continue;
+        if (first) {
+            minX = r.left(); maxX = r.right();
+            minY = r.top(); maxY = r.bottom();
+            first = false;
+        } else {
+            minX = std::min(minX, r.left()); maxX = std::max(maxX, r.right());
+            minY = std::min(minY, r.top()); maxY = std::max(maxY, r.bottom());
+        }
     }
-    return bounds;
+    if (first) return {};
+    double w = maxX - minX;
+    double h = maxY - minY;
+    if (w < 4.0) {
+        const double cx = (minX + maxX) * 0.5;
+        minX = cx - 2.0; w = 4.0;
+    }
+    if (h < 4.0) {
+        const double cy = (minY + maxY) * 0.5;
+        minY = cy - 2.0; h = 4.0;
+    }
+    return QRectF(minX, minY, w, h);
 }
 
 void SlateCanvas::paintSelectionOverlay(QPainter& p) const {
@@ -1263,15 +1939,16 @@ void SlateCanvas::paintEvent(QPaintEvent*) {
         paintPatternInWorldRect(p, viewW);
     }
 
-    // Spatial viewport culling: only draw visible items!
+    // Spatial grid viewport culling: O(visible) instead of O(all items)
     const QRectF cullRect = viewW.adjusted(-80, -80, 80, 80);
-    for (const auto& it : items) {
-        if (!it) continue;
-        if (!it->boundingRect().intersects(cullRect)) continue;
-        paintItem(p, *it, erasePendingIds_.contains(it->id));
+    for (int idx : querySpatialIndices(cullRect)) {
+        if (idx < 0 || idx >= items.size()) continue;
+        const auto& it = items[idx];
+        if (!it || !it->boundingRect().intersects(cullRect)) continue;
+        paintItem(p, *it, erasePendingIds_.contains(it->id), false);
     }
-    if (activeStroke_) paintItem(p, *activeStroke_, false);
-    if (activeShape_) paintItem(p, *activeShape_, false);
+    if (activeStroke_) paintItem(p, *activeStroke_, false, false);
+    if (activeShape_) paintItem(p, *activeShape_, false, false);
     p.restore();
 
     paintSelectionOverlay(p);
@@ -1311,7 +1988,11 @@ QString SlateCanvas::effectiveTool() const {
 }
 
 std::shared_ptr<BoardItem> SlateCanvas::hitTest(const QPointF& worldPos, bool allowLocked) const {
-    for (int i = static_cast<int>(items.size()) - 1; i >= 0; --i) {
+    const QRectF probe(worldPos.x() - 28.0, worldPos.y() - 28.0, 56.0, 56.0);
+    const auto candidates = querySpatialIndices(probe);
+    for (int k = static_cast<int>(candidates.size()) - 1; k >= 0; --k) {
+        const int i = candidates[k];
+        if (i < 0 || i >= items.size()) continue;
         const auto& it = items[i];
         if (!it) continue;
         if (!allowLocked && lockedIds.contains(it->id)) continue;
@@ -1581,6 +2262,7 @@ void SlateCanvas::applyPartialEraserAt(const QPointF& worldPos) {
                 if (reusedOriginalId) part->id = newId();
                 reusedOriginalId = true;
                 part->points = currentRun;
+                part->invalidateGeometry();
                 nextItems.append(part);
             }
             currentRun.clear();
@@ -1596,6 +2278,7 @@ void SlateCanvas::applyPartialEraserAt(const QPointF& worldPos) {
 
     if (anyChanged) {
         items = std::move(nextItems);
+        markSpatialDirty();
         emit boardModified();
         update();
     }
@@ -1606,9 +2289,14 @@ void SlateCanvas::applyEraserAt(const QPointF& worldPos) {
         applyPartialEraserAt(worldPos);
         return;
     }
+    const double pad = eraserRadius + 24.0;
+    const QRectF queryBox(worldPos.x() - pad, worldPos.y() - pad, pad * 2.0, pad * 2.0);
+    const auto candidates = querySpatialIndices(queryBox);
     if (!eraserFadePreview) {
         QSet<QString> toDelete;
-        for (const auto& it : items) {
+        for (int idx : candidates) {
+            if (idx < 0 || idx >= items.size()) continue;
+            const auto& it = items[idx];
             if (!it || lockedIds.contains(it->id)) continue;
             bool hit = false;
             if (it->kind == BoardItem::Kind::Stroke) {
@@ -1624,13 +2312,16 @@ void SlateCanvas::applyEraserAt(const QPointF& worldPos) {
             items.erase(std::remove_if(items.begin(), items.end(), [&](const auto& it) {
                 return it && toDelete.contains(it->id);
             }), items.end());
+            markSpatialDirty();
             emit boardModified();
             update();
         }
         return;
     }
     bool changed = false;
-    for (const auto& it : items) {
+    for (int idx : candidates) {
+        if (idx < 0 || idx >= items.size()) continue;
+        const auto& it = items[idx];
         if (!it || lockedIds.contains(it->id) || erasePendingIds_.contains(it->id)) continue;
         bool hit = false;
         if (it->kind == BoardItem::Kind::Stroke) {
@@ -1651,6 +2342,7 @@ void SlateCanvas::finishErase() {
             return it && erasePendingIds_.contains(it->id);
         }), items.end());
         erasePendingIds_.clear();
+        markSpatialDirty();
         emit boardModified();
     }
     eraseInProgress_ = false;
@@ -1669,11 +2361,24 @@ void SlateCanvas::maybeExpandContinuousPages(double worldY) {
     }
 }
 
-void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons, Qt::KeyboardModifiers, double pressure, bool isEraserTip) {
+void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons, Qt::KeyboardModifiers mods, double pressure, bool isEraserTip) {
+    if (inlineEditor_) {
+        commitInlineEdit(false);
+        setFocus();
+        return;
+    }
     setFocus();
     emit canvasClicked();
     const QPointF worldPos = screenToWorld(screenPos);
     hoverWorld_ = worldPos;
+
+    auto insideAnyPage = [this](const QPointF& wp) {
+        if (!isPagedMode()) return true;
+        for (const auto& pr : getPageRects()) {
+            if (pr.contains(wp)) return true;
+        }
+        return false;
+    };
 
     if (buttons & Qt::MiddleButton) {
         panning_ = true;
@@ -1697,6 +2402,7 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         eraseInProgress_ = true;
         eraseUndoPushed_ = false;
         erasePendingIds_.clear();
+        eraseLastWorld_ = worldPos;
         eraserTrail_.append({screenPos, clock_.elapsed(), true});
         if (!trailTimer_.isActive()) trailTimer_.start();
         applyEraserAt(worldPos);
@@ -1732,6 +2438,7 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         return;
     }
     if (et == "rect" || et == "ellipse" || et == "diamond" || et == "triangle" || et == "line" || et == "arrow") {
+        if (!insideAnyPage(worldPos)) return;
         activeShape_ = std::make_shared<BoardItem>();
         activeShape_->kind = BoardItem::Kind::Shape;
         activeShape_->shapeType = et;
@@ -1748,6 +2455,7 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         return;
     }
     if (et == "note") {
+        if (!insideAnyPage(worldPos)) return;
         pushUndo();
         const auto& pair = stickyColors()[noteColorIdx % stickyColors().size()];
         auto it = std::make_shared<BoardItem>();
@@ -1756,39 +2464,34 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         it->y = worldPos.y() - 95.0;
         it->w = 210.0;
         it->h = 190.0;
-        it->text = "Note";
+        it->text = "";
         it->bgColor = pair.first;
         it->textColor = pair.second;
-        it->fontSize = 15;
+        it->fontSize = noteFontSize;
         items.append(it);
+        markSpatialDirty();
         selectedIds = {it->id};
         emit selectionChanged(1);
         emit boardModified();
-        startInlineEdit(it);
         update();
+        startInlineEdit(it, true);
         return;
     }
     if (et == "text") {
-        bool ok = false;
-        const QString txt = QInputDialog::getMultiLineText(this, "Add Text", "Text:", "", &ok);
-        if (ok && !txt.trimmed().isEmpty()) {
-            pushUndo();
-            auto it = std::make_shared<BoardItem>();
-            it->kind = BoardItem::Kind::Text;
-            it->x = worldPos.x();
-            it->y = worldPos.y();
-            it->text = txt;
-            it->color = strokeColor;
-            it->fontSize = textSize;
-            it->bold = textBold;
-            items.append(it);
-            emit boardModified();
-            update();
-        }
+        if (!insideAnyPage(worldPos)) return;
+        auto it = std::make_shared<BoardItem>();
+        it->kind = BoardItem::Kind::Text;
+        it->x = worldPos.x();
+        it->y = worldPos.y();
+        it->text = "";
+        it->color = strokeColor;
+        it->fontSize = textSize;
+        it->bold = textBold;
+        startInlineEdit(it, true);
         return;
     }
 
-    // Select tool: check corner resize handles for ANY selection (single or group) first
+    // Select tool: check corner/edge resize handles for ANY selection (single or group) first
     const auto corner = hitTestSelectionHandle(screenPos);
     if (corner != ResizeCorner::None) {
         resizingSelection_ = true;
@@ -1797,11 +2500,25 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         resizeStartItems_.clear();
         for (const auto& it : items) {
             if (it && selectedIds.contains(it->id) && !lockedIds.contains(it->id)) {
-                resizeStartItems_.append({it->id, it->clone()});
+                resizeStartItems_.append({it, it->clone()});
             }
         }
         resizeUndoPushed_ = false;
         return;
+    }
+
+    // Shift+Click toggles hit item in/out of selection
+    if (mods.testFlag(Qt::ShiftModifier)) {
+        if (auto hit = hitTest(worldPos, false)) {
+            if (selectedIds.contains(hit->id)) {
+                selectedIds.remove(hit->id);
+            } else {
+                selectedIds.insert(hit->id);
+            }
+            emit selectionChanged(static_cast<int>(selectedIds.size()));
+            update();
+            return;
+        }
     }
 
     // Move directly when dragging anywhere inside the existing selection box (great for hollow shapes & groups!)
@@ -1898,46 +2615,46 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
         auto scaleX = [&](double x) { return anchor.x() + (x - anchor.x()) * sx; };
         auto scaleY = [&](double y) { return anchor.y() + (y - anchor.y()) * sy; };
 
-        for (const auto& pair : resizeStartItems_) {
-            const auto& orig = pair.second;
-            for (const auto& it : items) {
-                if (!it || it->id != pair.first) continue;
-                switch (it->kind) {
-                    case BoardItem::Kind::Stroke:
-                        it->points.resize(orig->points.size());
-                        for (int i = 0; i < orig->points.size(); ++i) {
-                            it->points[i].x = scaleX(orig->points[i].x);
-                            it->points[i].y = scaleY(orig->points[i].y);
-                            it->points[i].pressure = orig->points[i].pressure;
-                        }
-                        it->width = std::max(0.8, orig->width * sAvg);
-                        break;
-                    case BoardItem::Kind::Shape:
-                        it->x1 = scaleX(orig->x1); it->y1 = scaleY(orig->y1);
-                        it->x2 = scaleX(orig->x2); it->y2 = scaleY(orig->y2);
-                        it->width = std::max(0.8, orig->width * sAvg);
-                        break;
-                    case BoardItem::Kind::Note:
-                    case BoardItem::Kind::Image: {
-                        const double nx1 = scaleX(orig->x);
-                        const double ny1 = scaleY(orig->y);
-                        const double nx2 = scaleX(orig->x + orig->w);
-                        const double ny2 = scaleY(orig->y + orig->h);
-                        it->x = std::min(nx1, nx2);
-                        it->y = std::min(ny1, ny2);
-                        it->w = std::max(18.0, std::abs(nx2 - nx1));
-                        it->h = std::max(18.0, std::abs(ny2 - ny1));
-                        break;
+        for (const auto& target : resizeStartItems_) {
+            const auto& it = target.live;
+            const auto& orig = target.orig;
+            if (!it || !orig) continue;
+            switch (it->kind) {
+                case BoardItem::Kind::Stroke:
+                    it->points.resize(orig->points.size());
+                    for (int i = 0; i < orig->points.size(); ++i) {
+                        it->points[i].x = scaleX(orig->points[i].x);
+                        it->points[i].y = scaleY(orig->points[i].y);
+                        it->points[i].pressure = orig->points[i].pressure;
                     }
-                    case BoardItem::Kind::Text:
-                        it->x = scaleX(orig->x);
-                        it->y = scaleY(orig->y);
-                        it->fontSize = std::clamp(qRound(orig->fontSize * sAvg), 8, 180);
-                        break;
+                    it->width = std::max(0.8, orig->width * sAvg);
+                    break;
+                case BoardItem::Kind::Shape:
+                    it->x1 = scaleX(orig->x1); it->y1 = scaleY(orig->y1);
+                    it->x2 = scaleX(orig->x2); it->y2 = scaleY(orig->y2);
+                    it->width = std::max(0.8, orig->width * sAvg);
+                    break;
+                case BoardItem::Kind::Note:
+                case BoardItem::Kind::Image: {
+                    const double nx1 = scaleX(orig->x);
+                    const double ny1 = scaleY(orig->y);
+                    const double nx2 = scaleX(orig->x + orig->w);
+                    const double ny2 = scaleY(orig->y + orig->h);
+                    it->x = std::min(nx1, nx2);
+                    it->y = std::min(ny1, ny2);
+                    it->w = std::max(18.0, std::abs(nx2 - nx1));
+                    it->h = std::max(18.0, std::abs(ny2 - ny1));
+                    break;
                 }
-                break;
+                case BoardItem::Kind::Text:
+                    it->x = scaleX(orig->x);
+                    it->y = scaleY(orig->y);
+                    it->fontSize = std::clamp(qRound(orig->fontSize * sAvg), 8, 240);
+                    break;
             }
+            it->invalidateGeometry();
         }
+        markSpatialDirty();
         emit boardModified();
         update();
         return;
@@ -1951,6 +2668,7 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
                 it->translate(delta.x(), delta.y());
             }
         }
+        markSpatialDirty();
         emit boardModified();
         update();
         return;
@@ -1972,6 +2690,7 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
                 if (activeStroke_->points.size() >= 2) {
                     pushUndo();
                     items.append(activeStroke_);
+                    markSpatialDirty();
                     emit boardModified();
                 }
                 activeStroke_.reset();
@@ -1981,6 +2700,7 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
             }
         }
         activeStroke_->points.append({worldPos.x(), worldPos.y(), pressure});
+        activeStroke_->invalidateGeometry();
         if (shapeSnap && QLineF(screenPos, snapAnchorScreen_).length() > 4.5) {
             snapAnchorScreen_ = screenPos;
             snapTimer_.start();
@@ -2003,9 +2723,24 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
         return;
     }
     if (eraseInProgress_ || (isEraserTip && (buttons & Qt::LeftButton))) {
-        eraserTrail_.append({screenPos, clock_.elapsed()});
+        if (!eraseInProgress_) {
+            eraseInProgress_ = true;
+            eraseUndoPushed_ = false;
+            erasePendingIds_.clear();
+            eraseLastWorld_ = worldPos;
+            eraserTrail_.append({screenPos, clock_.elapsed(), true});
+        } else {
+            eraserTrail_.append({screenPos, clock_.elapsed()});
+        }
         if (!trailTimer_.isActive()) trailTimer_.start();
-        applyEraserAt(worldPos);
+        const double dist = std::hypot(worldPos.x() - eraseLastWorld_.x(), worldPos.y() - eraseLastWorld_.y());
+        const double step = std::max(6.0, eraserRadius * 0.45);
+        const int steps = std::clamp(static_cast<int>(std::ceil(dist / step)), 1, 32);
+        for (int s = 1; s <= steps; ++s) {
+            const double t = static_cast<double>(s) / steps;
+            applyEraserAt(eraseLastWorld_ + (worldPos - eraseLastWorld_) * t);
+        }
+        eraseLastWorld_ = worldPos;
         update();
         return;
     }
@@ -2090,6 +2825,7 @@ void SlateCanvas::handleRelease(const QPointF&) {
         if (activeStroke_->points.size() >= 2) {
             pushUndo();
             items.append(activeStroke_);
+            markSpatialDirty();
             emit boardModified();
         }
         activeStroke_.reset();
@@ -2098,8 +2834,10 @@ void SlateCanvas::handleRelease(const QPointF&) {
     }
     if (activeShape_) {
         pushUndo();
+        activeShape_->invalidateGeometry();
         items.append(activeShape_);
         activeShape_.reset();
+        markSpatialDirty();
         emit boardModified();
         update();
         return;
@@ -2109,16 +2847,156 @@ void SlateCanvas::handleRelease(const QPointF&) {
     }
 }
 
-void SlateCanvas::startInlineEdit(const std::shared_ptr<BoardItem>& item) {
-    if (!item || (item->kind != BoardItem::Kind::Note && item->kind != BoardItem::Kind::Text)) return;
-    bool ok = false;
-    const QString txt = QInputDialog::getMultiLineText(this, "Edit Text", "Content:", item->text, &ok);
-    if (ok) {
-        pushUndo();
-        item->text = txt;
-        emit boardModified();
-        update();
+void SlateCanvas::syncInlineEditorGeometry() {
+    if (!inlineEditor_ || !editingItem_) return;
+    QFont f = font();
+    const double scaledPt = std::max(8.0, editingItem_->fontSize * zoom);
+    f.setPointSizeF(scaledPt);
+    f.setBold(editingItem_->kind == BoardItem::Kind::Text && editingItem_->bold);
+    inlineEditor_->setFont(f);
+
+    if (editingItem_->kind == BoardItem::Kind::Note) {
+        const QPointF tl = worldToScreen(QPointF(editingItem_->x + 10.0, editingItem_->y + 10.0));
+        const int ew = std::max(80, qRound((editingItem_->w - 20.0) * zoom));
+        const int eh = std::max(60, qRound((editingItem_->h - 20.0) * zoom));
+        inlineEditor_->setGeometry(qRound(tl.x()), qRound(tl.y()), ew, eh);
+    } else {
+        const QPointF tl = worldToScreen(QPointF(editingItem_->x, editingItem_->y));
+        const QFontMetricsF fm(f);
+        const QString cur = inlineEditor_->toPlainText();
+        const QRectF br = fm.boundingRect(QRectF(0, 0, 1e6, 1e6), Qt::AlignLeft | Qt::AlignTop,
+                                          cur.isEmpty() ? QStringLiteral("Type here...") : cur);
+        const int ew = std::max(180, qRound(br.width() + 44.0));
+        const int eh = std::max(44, qRound(br.height() + 26.0));
+        inlineEditor_->setGeometry(qRound(tl.x()), qRound(tl.y()), ew, eh);
     }
+}
+
+void SlateCanvas::startInlineEdit(const std::shared_ptr<BoardItem>& item, bool isNew) {
+    if (!item || (item->kind != BoardItem::Kind::Note && item->kind != BoardItem::Kind::Text)) return;
+    if (inlineEditor_) commitInlineEdit(false);
+
+    editingItem_ = item;
+    editingIsNew_ = isNew;
+
+    inlineEditor_ = new QTextEdit(this);
+    inlineEditor_->setAcceptRichText(false);
+    inlineEditor_->setPlainText(item->text);
+    inlineEditor_->setPlaceholderText(item->kind == BoardItem::Kind::Note ? "Write a note... (Ctrl+Enter to finish)"
+                                                                         : "Type text... (Ctrl+Enter to finish)");
+
+    if (item->kind == BoardItem::Kind::Note) {
+        inlineEditor_->setStyleSheet(QString(
+            "QTextEdit { background: %1; color: %2; border: 2px solid %3; border-radius: 6px; padding: 4px; }"
+        ).arg(item->bgColor, item->textColor, theme_.accent.name()));
+    } else {
+        const QString bg = theme_.isDark ? "rgba(18,20,26,210)" : "rgba(255,255,255,220)";
+        inlineEditor_->setStyleSheet(QString(
+            "QTextEdit { background: %1; color: %2; border: 1.5px dashed %3; border-radius: 6px; padding: 4px; }"
+        ).arg(bg, item->color, theme_.accent.name()));
+    }
+
+    syncInlineEditorGeometry();
+    connect(inlineEditor_, &QTextEdit::textChanged, this, &SlateCanvas::syncInlineEditorGeometry);
+    inlineEditor_->installEventFilter(this);
+    emit inlineEditActive(true);
+    inlineEditor_->show();
+    inlineEditor_->raise();
+    inlineEditor_->setFocus();
+    if (!item->text.isEmpty()) inlineEditor_->selectAll();
+}
+
+void SlateCanvas::commitInlineEdit(bool cancel) {
+    if (!inlineEditor_) return;
+    QTextEdit* ed = inlineEditor_;
+    auto item = editingItem_;
+    const bool isNew = editingIsNew_;
+    inlineEditor_ = nullptr;
+    editingItem_.reset();
+    editingIsNew_ = false;
+    ed->removeEventFilter(this);
+    ed->hide();
+    ed->deleteLater();
+    emit inlineEditActive(false);
+
+    if (!item) { update(); return; }
+
+    const QString txt = ed->toPlainText();
+    const QString trimmed = txt.trimmed();
+
+    if (item->kind == BoardItem::Kind::Text) {
+        if (isNew) {
+            if (!cancel && !trimmed.isEmpty()) {
+                item->text = txt;
+                item->invalidateGeometry();
+                pushUndo();
+                items.append(item);
+                markSpatialDirty();
+                emit boardModified();
+            }
+        } else if (!cancel) {
+            if (trimmed.isEmpty()) {
+                pushUndo();
+                items.erase(std::remove_if(items.begin(), items.end(), [&](const auto& x) {
+                    return x && x->id == item->id;
+                }), items.end());
+                selectedIds.remove(item->id);
+                markSpatialDirty();
+                emit selectionChanged(static_cast<int>(selectedIds.size()));
+                emit boardModified();
+            } else if (txt != item->text) {
+                pushUndo();
+                item->text = txt;
+                item->invalidateGeometry();
+                markSpatialDirty();
+                emit boardModified();
+            }
+        }
+    } else if (item->kind == BoardItem::Kind::Note) {
+        if (cancel) {
+            if (isNew && item->text.isEmpty()) {
+                item->text = "Note";
+                item->invalidateGeometry();
+            }
+        } else {
+            const QString finalTxt = trimmed.isEmpty() ? QStringLiteral("Note") : txt;
+            if (finalTxt != item->text) {
+                if (!isNew) pushUndo();
+                item->text = finalTxt;
+                item->invalidateGeometry();
+                markSpatialDirty();
+                emit boardModified();
+            }
+        }
+    }
+    setFocus();
+    updateToolCursor(true);
+    update();
+}
+
+bool SlateCanvas::eventFilter(QObject* obj, QEvent* event) {
+    if (obj == inlineEditor_) {
+        if (event->type() == QEvent::KeyPress) {
+            auto* ke = static_cast<QKeyEvent*>(event);
+            if (ke->key() == Qt::Key_Escape) {
+                commitInlineEdit(true);
+                return true;
+            }
+            if ((ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter) &&
+                ke->modifiers().testFlag(Qt::ControlModifier)) {
+                commitInlineEdit(false);
+                return true;
+            }
+        } else if (event->type() == QEvent::FocusOut) {
+            auto* fe = static_cast<QFocusEvent*>(event);
+            if (fe->reason() != Qt::ActiveWindowFocusReason && fe->reason() != Qt::PopupFocusReason) {
+                QTimer::singleShot(0, this, [this]() {
+                    if (inlineEditor_ && !inlineEditor_->hasFocus()) commitInlineEdit(false);
+                });
+            }
+        }
+    }
+    return QWidget::eventFilter(obj, event);
 }
 
 void SlateCanvas::tabletEvent(QTabletEvent* event) {
@@ -2197,9 +3075,17 @@ void SlateCanvas::wheelEvent(QWheelEvent* event) {
 }
 
 void SlateCanvas::keyPressEvent(QKeyEvent* event) {
+    if (inlineEditor_) {
+        QWidget::keyPressEvent(event);
+        return;
+    }
     if (event->key() == Qt::Key_Space && !event->isAutoRepeat()) {
         spaceHeld_ = true;
         updateToolCursor();
+    } else if (event->key() == Qt::Key_Escape) {
+        cancelActiveOrSelection();
+    } else if (event->key() == Qt::Key_A && event->modifiers().testFlag(Qt::ControlModifier)) {
+        selectAll();
     } else if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {
         deleteSelected();
     } else {

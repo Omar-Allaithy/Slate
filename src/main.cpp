@@ -10,9 +10,13 @@ int main(int argc, char* argv[]) {
     app.setApplicationVersion(SLATE_VERSION);
     app.setDesktopFileName("slate-whiteboard");
 
-    const QString iconPath = "/usr/share/icons/hicolor/scalable/apps/slate-whiteboard.svg";
-    if (QFileInfo::exists(iconPath)) {
-        app.setWindowIcon(QIcon(iconPath));
+    QIcon appIcon(":/icons/slate-whiteboard.svg");
+    if (appIcon.isNull()) {
+        const QString iconPath = "/usr/share/icons/hicolor/scalable/apps/slate-whiteboard.svg";
+        if (QFileInfo::exists(iconPath)) appIcon = QIcon(iconPath);
+    }
+    if (!appIcon.isNull()) {
+        app.setWindowIcon(appIcon);
     }
 
     slate::SlateMainWindow win;

@@ -3,8 +3,11 @@
 #include "models.h"
 #include "theme.h"
 
+#include <QCache>
 #include <QColor>
 #include <QElapsedTimer>
+#include <QHash>
+#include <QImage>
 #include <QPointF>
 #include <QRectF>
 #include <QSet>
@@ -12,9 +15,12 @@
 #include <QTimer>
 #include <QVector>
 #include <QWidget>
+#include <atomic>
 #include <memory>
 
-class QLineEdit;
+class QBuffer;
+class QPdfDocument;
+class QTextEdit;
 
 namespace slate {
 
@@ -29,6 +35,7 @@ class SlateCanvas : public QWidget {
 
 public:
     explicit SlateCanvas(const ThemePalette& theme, QWidget* parent = nullptr);
+    ~SlateCanvas() override;
 
     void setTheme(const ThemePalette& theme, bool updateBg = false);
     ThemePalette theme() const { return theme_; }
@@ -46,6 +53,10 @@ public:
     bool isPagedMode() const { return layoutMode == "continuous" || layoutMode == "fixed"; }
     bool hasPdf() const { return !lockedIds.isEmpty(); }
     void removePdf();
+    QVector<std::shared_ptr<BoardItem>> pdfPageItems() const;
+    void insertBlankPdfPageAfter(int idx);
+    bool deletePdfPage(int idx);
+    bool movePdfPage(int idx, int delta);
     QVector<QRectF> getPageRects() const;
     void addPage();
     void removeLastPage();
@@ -58,6 +69,10 @@ public:
     void redo();
     void clearBoard();
     void deleteSelected();
+    void selectAll();
+    void clearSelection();
+    void cancelActiveOrSelection();
+    bool isEditingInline() const { return inlineEditor_ != nullptr; }
     void copySelected();
     bool hasInternalClipboard() const { return !clipboardItems_.isEmpty(); }
     void pasteClipboard();
@@ -73,6 +88,10 @@ public:
     void insertImageBytes(const QByteArray& bytes, const QString& label = "Image");
     void insertImageFile(const QString& path);
     bool importPdfNative(const QString& path, QString* errOut = nullptr);
+    void importPdfAsync(const QString& path);
+    void cancelAsyncTask();
+    bool hasLivePdfDoc() const;
+    QByteArray pdfBytes() const { return pdfBytes_; }
     bool exportPdf(const QString& path, QString* errOut = nullptr);
     bool exportPng(const QString& path, QString* errOut = nullptr);
 
@@ -124,6 +143,7 @@ public:
     bool eraserFadePreview = true;
     bool autoSelectImage = true;
     int noteColorIdx = 0;
+    int noteFontSize = 15;
     int textSize = 22;
     bool textBold = false;
 
@@ -140,6 +160,9 @@ signals:
     void scrollChanged();
     void imageInserted();
     void importProgress(int current, int total);
+    void asyncTaskStarted(const QString& label);
+    void asyncTaskFinished(bool ok, const QString& message);
+    void inlineEditActive(bool active);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -156,12 +179,20 @@ protected:
     void focusInEvent(QFocusEvent* event) override;
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
+    bool eventFilter(QObject* obj, QEvent* event) override;
 
 private:
     enum class ResizeCorner { None, TopLeft, TopRight, BottomLeft, BottomRight, Top, Bottom, Left, Right };
 
     void paintPatternInWorldRect(QPainter& p, const QRectF& rect) const;
-    void paintItem(QPainter& p, const BoardItem& it, bool isPreview = false) const;
+    void paintItem(QPainter& p, const BoardItem& it, bool isPreview = false, bool forExport = false) const;
+    const QImage& resolveItemImage(const BoardItem& it, bool forExport) const;
+    void loadPdfDocFromBytes(const QByteArray& bytes);
+    void clearPdfDoc();
+    void rebuildPageOffsets();
+    void markSpatialDirty() const { spatialDirty_ = true; }
+    void ensureSpatialIndex() const;
+    QVector<int> querySpatialIndices(const QRectF& worldRect) const;
     void paintStroke(QPainter& p, const BoardItem& it, double alphaMul = 1.0) const;
     void paintShape(QPainter& p, const BoardItem& it, double alphaMul = 1.0) const;
     void paintNote(QPainter& p, const BoardItem& it, double alphaMul = 1.0) const;
@@ -184,12 +215,22 @@ private:
     void handlePress(const QPointF& screenPos, Qt::MouseButtons buttons, Qt::KeyboardModifiers mods, double pressure, bool isEraserTip);
     void handleMove(const QPointF& screenPos, Qt::MouseButtons buttons, Qt::KeyboardModifiers mods, double pressure, bool isEraserTip);
     void handleRelease(const QPointF& screenPos);
-    void startInlineEdit(const std::shared_ptr<BoardItem>& item);
+    void startInlineEdit(const std::shared_ptr<BoardItem>& item, bool isNew = false);
+    void commitInlineEdit(bool cancel = false);
+    void syncInlineEditorGeometry();
 
     struct UndoSnapshot {
         QVector<std::shared_ptr<BoardItem>> items;
         QSet<QString> lockedIds;
         QVector<double> pageOffsets;
+        int pageCount = 1;
+        int currentPageIdx = 0;
+        QString layoutMode = "infinite";
+    };
+
+    struct ResizeTarget {
+        std::shared_ptr<BoardItem> live;
+        std::shared_ptr<BoardItem> orig;
     };
 
     UndoSnapshot makeSnapshot() const;
@@ -205,6 +246,7 @@ private:
     QSet<QString> erasePendingIds_;
     bool eraseInProgress_ = false;
     bool eraseUndoPushed_ = false;
+    QPointF eraseLastWorld_;
 
     bool panning_ = false;
     bool spaceHeld_ = false;
@@ -224,8 +266,26 @@ private:
     bool resizingSelection_ = false;
     ResizeCorner resizeCorner_ = ResizeCorner::None;
     QRectF resizeStartRect_;
-    QVector<std::pair<QString, std::shared_ptr<BoardItem>>> resizeStartItems_;
+    QVector<ResizeTarget> resizeStartItems_;
     bool resizeUndoPushed_ = false;
+
+    QTextEdit* inlineEditor_ = nullptr;
+    std::shared_ptr<BoardItem> editingItem_;
+    bool editingIsNew_ = false;
+
+    // Phase B engine state: PDF LRU cache, spatial grid, One-Euro ink filter, async task flag
+    QByteArray pdfBytes_;
+    std::unique_ptr<QPdfDocument> pdfDoc_;
+    std::unique_ptr<QBuffer> pdfDocBuffer_;
+    mutable QCache<QString, QImage> pdfTileCache_;
+
+    static constexpr double kSpatialCell = 512.0;
+    mutable QHash<quint64, QVector<int>> spatialGrid_;
+    mutable QVector<int> largeSpatialIndices_;
+    mutable bool spatialDirty_ = true;
+
+    std::atomic<bool> asyncCancel_{false};
+    bool asyncRunning_ = false;
 
     QString tempTool_;
     bool tabletActive_ = false;

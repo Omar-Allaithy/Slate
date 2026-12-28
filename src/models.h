@@ -3,6 +3,7 @@
 #include <QByteArray>
 #include <QImage>
 #include <QJsonObject>
+#include <QPainterPath>
 #include <QRectF>
 #include <QSet>
 #include <QString>
@@ -46,11 +47,23 @@ struct BoardItem {
     int fontSize = 18;
     bool bold = false;
 
-    // Image
+    // Image & PDF page link
     QByteArray imageBytes;
     mutable QImage cachedImage;  // decoded once, blitted natively at full speed
+    int pdfPageIndex = -1;       // >= 0 when backed by BoardState::pdfBytes / QPdfDocument
 
+    // Geometry & stroke render caches (invalidated on mutation)
+    mutable QRectF cachedTightBounds;
+    mutable QRectF cachedBounds;
+    mutable bool boundsDirty = true;
+    mutable QPainterPath cachedSplinePath;
+    mutable bool pathDirty = true;
+    mutable bool cachedSmooth = true;
+
+    void invalidateGeometry() const;
     QRectF boundingRect() const;
+    QRectF tightBounds() const;
+    const QPainterPath& ensureSplinePath(bool smooth) const;
     void translate(double dx, double dy);
     const QImage& ensureImage() const;
     std::shared_ptr<BoardItem> clone() const;
@@ -73,6 +86,7 @@ struct BoardState {
     QVector<double> pageOffsets;
     QSet<QString> lockedIds;
     QString sourcePdfPath;
+    QByteArray pdfBytes;                 // original embedded PDF for .slate v4 vector zoom & overlay
     double camX = 0.0;
     double camY = 0.0;
     double zoom = 1.0;
