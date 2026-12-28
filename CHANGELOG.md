@@ -3,6 +3,11 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.5.2] - 2026-12-29
+
+### Fixed
+- **Document & Background Popover Cleanup:** Hides unused **Paper / Canvas Color**, **Pattern**, **Grid Spacing**, and **Grid Opacity** controls in **PDF Only** mode, and hides **Grid Spacing** and **Grid Opacity** whenever the active pattern is **Plain**.
+
 ## [0.5.1] - 2026-12-29
 
 ### Added

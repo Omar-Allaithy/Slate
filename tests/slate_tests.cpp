@@ -604,6 +604,30 @@ private slots:
         win.toggleTheme();
         QTest::qWait(20);
 
+        // Document & Background popover hides Grid Spacing & Grid Opacity when Pattern is Plain ("none")
+        auto popoverHasText = [&win](const QString& needle) {
+            for (auto* lbl : win.findChildren<QLabel*>()) {
+                if (lbl->isVisible() && lbl->text().contains(needle)) return true;
+            }
+            return false;
+        };
+        win.canvas->bgPattern = "dots";
+        win.toggleBgPopover();
+        QTest::qWait(20);
+        QVERIFY(popoverHasText("Paper / Canvas Color"));
+        QVERIFY(popoverHasText("Grid Spacing:"));
+        QVERIFY(popoverHasText("Grid Opacity:"));
+
+        win.canvas->bgPattern = "none";
+        win.toggleBgPopover();
+        win.toggleBgPopover();
+        QTest::qWait(20);
+        QVERIFY(popoverHasText("Paper / Canvas Color"));
+        QVERIFY(!popoverHasText("Grid Spacing:"));
+        QVERIFY(!popoverHasText("Grid Opacity:"));
+        win.toggleBgPopover();
+        win.canvas->bgPattern = "dots";
+
         // Settings dialog instantiates & renders cleanly
         SlateSettingsDialog dlg(win.prefs, win.theme, &win);
         dlg.show();
@@ -854,8 +878,20 @@ private slots:
         QVERIFY(hasBlankBtn && hasUpBtn && hasDnBtn && hasDelBtn);
         QVERIFY(hasInfBtn && hasPdfOnlyBtn && !hasContBtn && !hasFixedBtn);
 
-        // PDF Only mode blocks strokes outside PDF page bounds
+        // PDF Only mode blocks strokes outside PDF page bounds AND hides Paper/Pattern/Grid controls
         win.canvas->layoutMode = "pdf_only";
+        win.toggleBgPopover();
+        win.toggleBgPopover();
+        QTest::qWait(20);
+        bool hasPaper = false, hasPat = false, hasGridSp = false;
+        for (auto* lbl : win.findChildren<QLabel*>()) {
+            if (!lbl->isVisible()) continue;
+            if (lbl->text() == "Paper / Canvas Color") hasPaper = true;
+            if (lbl->text() == "Pattern") hasPat = true;
+            if (lbl->text().startsWith("Grid Spacing:")) hasGridSp = true;
+        }
+        QVERIFY(!hasPaper && !hasPat && !hasGridSp);
+
         win.canvas->tool = "pen";
         const int beforeCount = win.canvas->items.size();
         QTest::mousePress(win.canvas, Qt::LeftButton, Qt::NoModifier, QPoint(5, 5));

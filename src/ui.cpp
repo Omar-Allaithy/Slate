@@ -1074,89 +1074,94 @@ void SlateMainWindow::rebuildBgPopoverContent() {
         }
     }
 
-    // Colors
-    auto* colLbl = new QLabel("Paper / Canvas Color", bgPopover_);
-    colLbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(muted));
-    lay->addWidget(colLbl);
-    auto* colRow = new QHBoxLayout();
-    colRow->setSpacing(7);
-    const auto& presets = theme.isDark ? bgPresetsDark() : bgPresetsLight();
-    const QString ringOff = theme.isDark ? "rgba(255,255,255,80)" : "rgba(15,23,42,75)";
-    for (const auto& cp : presets) {
-        auto* b = new QToolButton(bgPopover_);
-        b->setFixedSize(24, 24);
-        const bool sel = canvas->bgColor.name().compare(cp.second, Qt::CaseInsensitive) == 0;
-        b->setStyleSheet(QString("QToolButton { background: %1; border-radius: 12px; border: %2px solid %3; padding: 0; }")
-                             .arg(cp.second, sel ? "2" : "1", sel ? acc : ringOff));
-        connect(b, &QToolButton::clicked, this, [this, hex = cp.second]() {
-            canvas->bgColor = QColor(hex);
-            canvas->update();
-            QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
-        });
-        colRow->addWidget(b);
-    }
-    auto* custCol = new QToolButton(bgPopover_);
-    custCol->setText("+");
-    custCol->setFixedSize(24, 24);
-    custCol->setStyleSheet(QString("color: %1; font-weight: 700; border-radius: 12px; border: 1px dashed %2;").arg(fg, muted));
-    connect(custCol, &QToolButton::clicked, this, [this]() {
-        const QColor c = QColorDialog::getColor(canvas->bgColor, this);
-        if (c.isValid()) {
-            canvas->bgColor = c;
-            rebuildBgPopoverContent();
-            canvas->update();
+    const bool pdfOnlyMode = canvas->hasPdf() && (canvas->layoutMode != "infinite");
+    if (!pdfOnlyMode) {
+        // Colors
+        auto* colLbl = new QLabel("Paper / Canvas Color", bgPopover_);
+        colLbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(muted));
+        lay->addWidget(colLbl);
+        auto* colRow = new QHBoxLayout();
+        colRow->setSpacing(7);
+        const auto& presets = theme.isDark ? bgPresetsDark() : bgPresetsLight();
+        const QString ringOff = theme.isDark ? "rgba(255,255,255,80)" : "rgba(15,23,42,75)";
+        for (const auto& cp : presets) {
+            auto* b = new QToolButton(bgPopover_);
+            b->setFixedSize(24, 24);
+            const bool sel = canvas->bgColor.name().compare(cp.second, Qt::CaseInsensitive) == 0;
+            b->setStyleSheet(QString("QToolButton { background: %1; border-radius: 12px; border: %2px solid %3; padding: 0; }")
+                                 .arg(cp.second, sel ? "2" : "1", sel ? acc : ringOff));
+            connect(b, &QToolButton::clicked, this, [this, hex = cp.second]() {
+                canvas->bgColor = QColor(hex);
+                canvas->update();
+                QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
+            });
+            colRow->addWidget(b);
         }
-    });
-    colRow->addWidget(custCol);
-    colRow->addStretch();
-    lay->addLayout(colRow);
-
-    // Patterns (wrapped in 2 clean rows)
-    auto* patLbl = new QLabel("Pattern", bgPopover_);
-    patLbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(muted));
-    lay->addWidget(patLbl);
-    auto* pRow1 = new QHBoxLayout();
-    auto* pRow2 = new QHBoxLayout();
-    const auto& pats = backgroundPatterns();
-    for (int i = 0; i < pats.size(); ++i) {
-        auto* b = makeChip(pats[i].second, canvas->bgPattern == pats[i].first);
-        connect(b, &QPushButton::clicked, this, [this, k = pats[i].first]() {
-            canvas->bgPattern = k;
-            canvas->update();
-            QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
+        auto* custCol = new QToolButton(bgPopover_);
+        custCol->setText("+");
+        custCol->setFixedSize(24, 24);
+        custCol->setStyleSheet(QString("color: %1; font-weight: 700; border-radius: 12px; border: 1px dashed %2;").arg(fg, muted));
+        connect(custCol, &QToolButton::clicked, this, [this]() {
+            const QColor c = QColorDialog::getColor(canvas->bgColor, this);
+            if (c.isValid()) {
+                canvas->bgColor = c;
+                rebuildBgPopoverContent();
+                canvas->update();
+            }
         });
-        (i < 4 ? pRow1 : pRow2)->addWidget(b);
+        colRow->addWidget(custCol);
+        colRow->addStretch();
+        lay->addLayout(colRow);
+
+        // Patterns (wrapped in 2 clean rows)
+        auto* patLbl = new QLabel("Pattern", bgPopover_);
+        patLbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(muted));
+        lay->addWidget(patLbl);
+        auto* pRow1 = new QHBoxLayout();
+        auto* pRow2 = new QHBoxLayout();
+        const auto& pats = backgroundPatterns();
+        for (int i = 0; i < pats.size(); ++i) {
+            auto* b = makeChip(pats[i].second, canvas->bgPattern == pats[i].first);
+            connect(b, &QPushButton::clicked, this, [this, k = pats[i].first]() {
+                canvas->bgPattern = k;
+                canvas->update();
+                QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
+            });
+            (i < 4 ? pRow1 : pRow2)->addWidget(b);
+        }
+        pRow2->addStretch();
+        lay->addLayout(pRow1);
+        lay->addLayout(pRow2);
+
+        if (canvas->bgPattern != "none") {
+            // Spacing & Opacity sliders (only when a pattern is active)
+            auto* spLbl = new QLabel(QString("Grid Spacing: %1 px").arg(canvas->gridSpacing), bgPopover_);
+            spLbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(muted));
+            auto* spSl = new QSlider(Qt::Horizontal, bgPopover_);
+            spSl->setRange(16, 64);
+            spSl->setValue(canvas->gridSpacing);
+            connect(spSl, &QSlider::valueChanged, this, [this, spLbl](int v) {
+                canvas->gridSpacing = v;
+                spLbl->setText(QString("Grid Spacing: %1 px").arg(v));
+                canvas->update();
+            });
+            lay->addWidget(spLbl);
+            lay->addWidget(spSl);
+
+            auto* opLbl = new QLabel(QString("Grid Opacity: %1%").arg(qRound(canvas->gridOpacity * 100.0)), bgPopover_);
+            opLbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(muted));
+            auto* opSl = new QSlider(Qt::Horizontal, bgPopover_);
+            opSl->setRange(5, 80);
+            opSl->setValue(qRound(canvas->gridOpacity * 100.0));
+            connect(opSl, &QSlider::valueChanged, this, [this, opLbl](int v) {
+                canvas->gridOpacity = v / 100.0;
+                opLbl->setText(QString("Grid Opacity: %1%").arg(v));
+                canvas->update();
+            });
+            lay->addWidget(opLbl);
+            lay->addWidget(opSl);
+        }
     }
-    pRow2->addStretch();
-    lay->addLayout(pRow1);
-    lay->addLayout(pRow2);
-
-    // Spacing & Opacity sliders
-    auto* spLbl = new QLabel(QString("Grid Spacing: %1 px").arg(canvas->gridSpacing), bgPopover_);
-    spLbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(muted));
-    auto* spSl = new QSlider(Qt::Horizontal, bgPopover_);
-    spSl->setRange(16, 64);
-    spSl->setValue(canvas->gridSpacing);
-    connect(spSl, &QSlider::valueChanged, this, [this, spLbl](int v) {
-        canvas->gridSpacing = v;
-        spLbl->setText(QString("Grid Spacing: %1 px").arg(v));
-        canvas->update();
-    });
-    lay->addWidget(spLbl);
-    lay->addWidget(spSl);
-
-    auto* opLbl = new QLabel(QString("Grid Opacity: %1%").arg(qRound(canvas->gridOpacity * 100.0)), bgPopover_);
-    opLbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(muted));
-    auto* opSl = new QSlider(Qt::Horizontal, bgPopover_);
-    opSl->setRange(5, 80);
-    opSl->setValue(qRound(canvas->gridOpacity * 100.0));
-    connect(opSl, &QSlider::valueChanged, this, [this, opLbl](int v) {
-        canvas->gridOpacity = v / 100.0;
-        opLbl->setText(QString("Grid Opacity: %1%").arg(v));
-        canvas->update();
-    });
-    lay->addWidget(opLbl);
-    lay->addWidget(opSl);
 
     // Ensure every child is explicitly shown so no widget stays orphaned/collapsed
     for (auto* w : bgPopover_->findChildren<QWidget*>()) w->show();
