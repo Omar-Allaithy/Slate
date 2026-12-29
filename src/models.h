@@ -46,6 +46,7 @@ struct BoardItem {
     QString textColor = "#713F12";
     int fontSize = 18;
     bool bold = false;
+    QString fontFamily;
 
     // Image & PDF page link
     QByteArray imageBytes;

@@ -3,6 +3,24 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.8.0] - 2026-12-30
+
+### Added
+- **Lucide Icon Set:** Replaced all toolbar, action, and UI icons with embedded Lucide SVGs, including a clean laser pointer dot icon and sharp rectangle geometry.
+- **Per-Theme Background Defaults:** Separate **Dark Background** and **Light Background** canvas defaults in **Settings → Defaults**.
+- **Per-Theme Pen Palettes:** Separate 8-swatch Pen palettes for Dark and Light mode in **Settings → Tool Palettes** (scrollable), dynamically applied across the Pen drawer, selection recolor bar, and color cycling.
+- **Custom & Expanded Page Sizes:** Direct page size chip grid (`A4`, `A5`, `A3`, `B5`, `Letter`, `Legal`, `Tabloid`, `1:1 Square`, and `Custom` `Width × Height` spinboxes from `200–4000 px`) in **Document & Background** and matching defaults in **Settings → Defaults**. PDF boards remain isolated from page size changes.
+- **Preset Text Tool Fonts:** Added curated font preset chips (`Sans`, `Serif`, `Mono`, `Comic`) persisted in `.slate` JSON and SVG export.
+
+### Changed
+- **Toolbar & Rainbow Ink Reorganization:** Reordered tools to `Select, Pan | Pen, Highlighter, Laser, Shapes, Eraser | Sticky Note, Text, Image | Undo, Redo` and moved Rainbow ink into the Pen drawer swatch picker.
+- **Settings Cleanup:** Removed unnecessary section frames and renamed the **Document** tab / **Document Defaults** header to **Defaults** / **App Defaults**.
+
+### Fixed
+- **Theme & Background Persistence on Reopen:** Remembering Light mode no longer restores a dark background (legacy `default_bg_color` migrates automatically by lightness).
+- **Custom Cursor Stability:** Fixed Wayland/Qt6 cursor resets back to the default system arrow after menus, popovers, images, or tool switches.
+- **Default Page Size Sync:** Switching from Infinite to Continuous or Fixed applies the configured default page size from Settings.
+
 ## [0.7.0] - 2026-12-29
 
 ### Added

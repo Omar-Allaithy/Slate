@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.7.0"
+VERSION="0.8.0"
 ARCH="x86_64"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APPDIR="$REPO_ROOT/build/Slate.AppDir"
 DIST="$REPO_ROOT/dist"
-UPDATE_INFO="gh-releases-zsync|Omar-Allaithy|Slate|latest|Slate-*-${ARCH}.AppImage.zsync"
+UPDATE_INFO="gh-releases-zsync|qntrch|Slate|latest|Slate-*-${ARCH}.AppImage.zsync"
 OUT_APPIMAGE="$DIST/Slate-${VERSION}-${ARCH}.AppImage"
 
 mkdir -p "$DIST"

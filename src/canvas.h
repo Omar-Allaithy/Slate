@@ -153,6 +153,7 @@ public:
     int noteFontSize = 15;
     int textSize = 22;
     bool textBold = false;
+    QString textFont;
 
     // Static geometric recognizer (exposed for unit testing)
     static bool detectSnappedShape(const BoardItem& stroke, BoardItem& outShape);

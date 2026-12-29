@@ -10,6 +10,7 @@
 #include <QComboBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
@@ -23,6 +24,7 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QSlider>
+#include <QSpinBox>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -93,6 +95,9 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
     buildImageBar();
     buildZoomBar();
     buildProgressPill();
+    for (QWidget* card : QVector<QWidget*>{leftPill_, toolDock_, rightPill_, drawer_, bgPopover_, imageBar_, zoomPill_}) {
+        if (card) card->installEventFilter(this);
+    }
     padWatcher_ = new TabletPadWatcher(this);
     connect(padWatcher_, &TabletPadWatcher::tabletPadButtonEvent, this, [this](int idx, bool pressed) {
         if (!isActiveWindow()) return;
@@ -298,11 +303,32 @@ void SlateMainWindow::loadPrefs() {
     prefs["default_pattern"] = qs.value("default_pattern", "dots");
     prefs["default_grid_spacing"] = qs.value("default_grid_spacing", 32);
     prefs["default_grid_opacity"] = qs.value("default_grid_opacity", 0.22);
-    if (qs.contains("default_bg_color")) prefs["default_bg_color"] = qs.value("default_bg_color");
+    const QString legacyBg = qs.contains("default_bg_color") ? qs.value("default_bg_color").toString() : QString();
+    const bool legacyIsDarkBg = !legacyBg.isEmpty() && QColor(legacyBg).isValid() && QColor(legacyBg).lightness() < 128;
+    const QString defDarkBg = darkTheme().defaultCanvasBg.name();
+    const QString defLightBg = lightTheme().defaultCanvasBg.name();
+    prefs["default_bg_color_dark"] = qs.contains("default_bg_color_dark")
+        ? qs.value("default_bg_color_dark").toString()
+        : (legacyIsDarkBg ? legacyBg : defDarkBg);
+    prefs["default_bg_color_light"] = qs.contains("default_bg_color_light")
+        ? qs.value("default_bg_color_light").toString()
+        : (!legacyBg.isEmpty() && QColor(legacyBg).isValid() && !legacyIsDarkBg ? legacyBg : defLightBg);
     prefs["show_page_borders"] = qs.value("show_page_borders", true);
-    prefs["default_pen_color"] = qs.value("default_pen_color", "#F8FAFC");
+    if (qs.contains("default_pen_color")) prefs["default_pen_color"] = qs.value("default_pen_color");
     prefs["default_highlighter_color"] = qs.value("default_highlighter_color", "#FDE047");
-    if (qs.contains("pen_palette")) prefs["pen_palette"] = qs.value("pen_palette");
+    auto toStringList = [](const QVector<QString>& vec) {
+        QStringList l;
+        for (const auto& s : vec) l << s;
+        return l;
+    };
+    const bool savedIsLight = (prefs["theme"].toString() == "light");
+    const QStringList legacyPenPal = qs.contains("pen_palette") ? qs.value("pen_palette").toStringList() : QStringList{};
+    prefs["pen_palette_dark"] = qs.contains("pen_palette_dark")
+        ? qs.value("pen_palette_dark").toStringList()
+        : (!savedIsLight && legacyPenPal.size() == 8 ? legacyPenPal : toStringList(penSwatchesDark()));
+    prefs["pen_palette_light"] = qs.contains("pen_palette_light")
+        ? qs.value("pen_palette_light").toStringList()
+        : (savedIsLight && legacyPenPal.size() == 8 ? legacyPenPal : toStringList(penSwatchesLight()));
     if (qs.contains("highlighter_palette")) prefs["highlighter_palette"] = qs.value("highlighter_palette");
 }
 
@@ -321,15 +347,18 @@ void SlateMainWindow::applyDocDefaultsToCanvas() {
     canvas->bgPattern = prefs.value("default_pattern", "dots").toString();
     canvas->gridSpacing = prefs.value("default_grid_spacing", 32).toInt();
     canvas->gridOpacity = prefs.value("default_grid_opacity", 0.22).toDouble();
-    if (prefs.contains("default_bg_color")) {
-        const QColor c(prefs.value("default_bg_color").toString());
-        if (c.isValid()) canvas->bgColor = c;
+    const QString bgKey = theme.isDark ? "default_bg_color_dark" : "default_bg_color_light";
+    if (prefs.contains(bgKey)) {
+        const QColor c(prefs.value(bgKey).toString());
+        canvas->bgColor = c.isValid() ? c : theme.defaultCanvasBg;
     } else {
         canvas->bgColor = theme.defaultCanvasBg;
     }
     canvas->showPageBorders = prefs.value("show_page_borders", true).toBool();
     canvas->highlighterColor = prefs.value("default_highlighter_color", "#FDE047").toString();
-    canvas->strokeColor = prefs.value("default_pen_color", theme.isDark ? "#F8FAFC" : "#0F172A").toString();
+    canvas->strokeColor = prefs.contains("default_pen_color")
+        ? prefs.value("default_pen_color").toString()
+        : (theme.isDark ? QStringLiteral("#F8FAFC") : QStringLiteral("#0F172A"));
     canvas->strokeWidth = prefs.value("default_pen_width", 4).toDouble();
     canvas->highlighterWidth = prefs.value("default_highlighter_width", 36).toDouble();
     canvas->eraserRadius = prefs.value("default_eraser_radius", 24).toDouble();
@@ -485,18 +514,16 @@ void SlateMainWindow::buildTopBars() {
 }
 
 void SlateMainWindow::buildToolBar() {
-    toolDock_ = new FloatingCard(theme, 18.0, this);
+    toolDock_ = new FloatingCard(theme, 16.0, this);
     auto* lay = new QHBoxLayout(toolDock_);
-    lay->setContentsMargins(14, 10, 14, 10);
-    lay->setSpacing(6);
+    lay->setContentsMargins(12, 8, 12, 8);
+    lay->setSpacing(4);
 
     const QVector<std::pair<QString, QString>> tools = {
         {"select", "Select (S)"}, {"pan", "Pan (M)"},
         {"|", ""},
-        {"pen", "Pen (P)"}, {"highlighter", "Highlighter (H)"}, {"rainbow", "Rainbow Pen"},
-        {"laser", "Laser Pointer (K)"}, {"eraser", "Eraser (E)"},
-        {"|", ""},
-        {"shape", "Shapes (R)"},
+        {"pen", "Pen (P)"}, {"highlighter", "Highlighter (H)"}, {"laser", "Laser Pointer (K)"},
+        {"shape", "Shapes (R)"}, {"eraser", "Eraser (E)"},
         {"|", ""},
         {"note", "Sticky Note (N)"}, {"text", "Text (T)"}, {"image", "Insert Image (I)"},
         {"|", ""},
@@ -688,9 +715,10 @@ void SlateMainWindow::populateDrawer() {
         sep->show();
     }
 
-    if (isPenLike && t != "rainbow") {
+    if (isPenLike) {
         QVector<QString> swatches;
-        const QString palKey = isHl ? "highlighter_palette" : "pen_palette";
+        const QString palKey = isHl ? "highlighter_palette"
+                                : (theme.isDark ? "pen_palette_dark" : "pen_palette_light");
         if (prefs.contains(palKey)) {
             for (const auto& s : prefs.value(palKey).toStringList()) swatches.append(s);
         }
@@ -715,13 +743,34 @@ void SlateMainWindow::populateDrawer() {
             lay->addWidget(b);
             b->show();
         }
+        if (t == "pen") {
+            auto* rb = new QToolButton(drawer_);
+            rb->setObjectName("penColor_rainbow");
+            rb->setFixedSize(24, 24);
+            rb->setToolTip("Rainbow Ink");
+            const bool sel = current.compare("rainbow", Qt::CaseInsensitive) == 0;
+            rb->setStyleSheet(QString(
+                "QToolButton { background: qlineargradient(x1:0,y1:0,x2:1,y2:1,"
+                "stop:0 #F43F5E, stop:0.25 #F59E0B, stop:0.5 #10B981, stop:0.75 #3B82F6, stop:1 #A855F7);"
+                "border-radius: 12px; border: %1px solid %2; padding: 0; }"
+            ).arg(sel ? "2" : "1", sel ? "#FFFFFF" : ringOff));
+            connect(rb, &QToolButton::clicked, this, [this]() {
+                canvas->strokeColor = "rainbow";
+                canvas->updateToolCursor();
+                QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
+            });
+            lay->addWidget(rb);
+            rb->show();
+        }
         auto* custom = new QToolButton(drawer_);
         custom->setText("+");
         custom->setFixedSize(24, 24);
         custom->setStyleSheet(QString("color: %1; font-weight: 700; border-radius: 12px; border: 1px dashed %2;")
                                   .arg(theme.text.name(), theme.textMuted.name()));
         connect(custom, &QToolButton::clicked, this, [this, isHl]() {
-            const QColor c = QColorDialog::getColor(QColor(isHl ? canvas->highlighterColor : canvas->strokeColor), this);
+            const QString initCol = (isHl ? canvas->highlighterColor
+                                          : (canvas->strokeColor == "rainbow" ? "#38BDF8" : canvas->strokeColor));
+            const QColor c = QColorDialog::getColor(QColor(initCol), this);
             if (c.isValid()) {
                 if (isHl) canvas->highlighterColor = c.name();
                 else canvas->strokeColor = c.name();
@@ -733,6 +782,42 @@ void SlateMainWindow::populateDrawer() {
     }
 
     if (t == "text") {
+        auto resolveFont = [](const QStringList& candidates, const QString& fallback) {
+            const QStringList avail = QFontDatabase::families();
+            for (const QString& c : candidates) {
+                for (const QString& a : avail) {
+                    if (a.compare(c, Qt::CaseInsensitive) == 0) return a;
+                }
+            }
+            return fallback;
+        };
+        const QVector<std::pair<QString, QString>> fontPresets = {
+            {"Sans", QStringLiteral("Sans Serif")},
+            {"Serif", QStringLiteral("Serif")},
+            {"Mono", QStringLiteral("Monospace")},
+            {"Comic", resolveFont({"Virgil", "Caveat", "Comic Sans MS", "Comic Neue", "Chilanka", "Purisa", "Architects Daughter", "cursive"}, QStringLiteral("cursive"))},
+        };
+        for (const auto& fp : fontPresets) {
+            auto* fb = new QToolButton(drawer_);
+            fb->setObjectName(QString("textFont_%1").arg(fp.first.toLower()));
+            fb->setText(fp.first);
+            const bool sel = (canvas->textFont.isEmpty() && fp.first == "Sans") ||
+                             (canvas->textFont.compare(fp.second, Qt::CaseInsensitive) == 0);
+            fb->setStyleSheet(QString("padding: 4px 8px; border-radius: 7px; font-weight: 600; background: %1; color: %2;")
+                                  .arg(sel ? theme.accent.name() : "transparent", sel ? "#FFFFFF" : theme.text.name()));
+            connect(fb, &QToolButton::clicked, this, [this, fam = fp.second]() {
+                canvas->textFont = fam;
+                QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
+            });
+            lay->addWidget(fb);
+            fb->show();
+        }
+        auto* fsep = new QWidget(drawer_);
+        fsep->setFixedSize(1, 20);
+        fsep->setStyleSheet(QString("background: %1;").arg(theme.separator.name(QColor::HexArgb)));
+        lay->addWidget(fsep);
+        fsep->show();
+
         for (int sz : {16, 22, 30, 40}) {
             auto* b = new QToolButton(drawer_);
             b->setText(QString::number(sz));
@@ -968,7 +1053,7 @@ void SlateMainWindow::selectTool(const QString& key, bool openDrawerIfSame) {
 
 void SlateMainWindow::buildBgPopover() {
     bgPopover_ = new FloatingCard(theme, 16.0, this);
-    bgPopover_->setFixedWidth(308);
+    bgPopover_->setFixedWidth(348);
     bgPopover_->hide();
 }
 
@@ -1086,7 +1171,12 @@ void SlateMainWindow::rebuildBgPopoverContent() {
         for (const auto& lp : QVector<std::pair<QString, QString>>{{"infinite", "Infinite"}, {"continuous", "Continuous"}, {"fixed", "Fixed"}}) {
             auto* b = makeChip(lp.second, canvas->layoutMode == lp.first);
             connect(b, &QPushButton::clicked, this, [this, k = lp.first]() {
+                const bool wasInfinite = (canvas->layoutMode == "infinite");
                 canvas->layoutMode = k;
+                if (wasInfinite && k != "infinite") {
+                    canvas->pageSize = prefs.value("default_page_size", "A4").toString();
+                    canvas->pageOrientation = prefs.value("default_orientation", "portrait").toString();
+                }
                 canvas->resetView();
                 updatePageHud(canvas->currentPageIdx,
                               canvas->isPagedMode() ? canvas->pageCount : 0);
@@ -1099,31 +1189,98 @@ void SlateMainWindow::rebuildBgPopoverContent() {
 
     // Page Format (for non-PDF paged boards only)
     if (!canvas->hasPdf() && canvas->layoutMode != "infinite") {
-        auto* pfRow = new QHBoxLayout();
-        auto* sizeCombo = new QComboBox(bgPopover_);
-        int si = 0;
-        for (int i = 0; i < pageSizes().size(); ++i) {
-            sizeCombo->addItem(pageSizes()[i].label, pageSizes()[i].key);
-            if (pageSizes()[i].key == canvas->pageSize) si = i;
+        auto* psLbl = new QLabel("Page Size", bgPopover_);
+        psLbl->setStyleSheet(QString("font-size: 11px; color: %1;").arg(muted));
+        lay->addWidget(psLbl);
+
+        const auto& sizes = pageSizes();
+        const bool isCustom = canvas->pageSize.startsWith("Custom:");
+        auto* psGrid = new QGridLayout();
+        psGrid->setSpacing(5);
+        for (int i = 0; i < sizes.size(); ++i) {
+            auto* b = makeChip(sizes[i].label, !isCustom && canvas->pageSize == sizes[i].key);
+            b->setObjectName(QString("pageSize_%1").arg(sizes[i].key));
+            connect(b, &QPushButton::clicked, this, [this, k = sizes[i].key]() {
+                canvas->pageSize = k;
+                canvas->resetView();
+                QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
+            });
+            psGrid->addWidget(b, i / 3, i % 3);
         }
-        sizeCombo->setCurrentIndex(si);
-        connect(sizeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, sizeCombo](int idx) {
-            canvas->pageSize = sizeCombo->itemData(idx).toString();
-            canvas->resetView();
+        auto* custSizeBtn = makeChip("Custom", isCustom);
+        custSizeBtn->setObjectName("pageSize_Custom");
+        connect(custSizeBtn, &QPushButton::clicked, this, [this]() {
+            if (!canvas->pageSize.startsWith("Custom:")) {
+                const QSizeF cur = pageDimensions(canvas->pageSize, canvas->pageOrientation);
+                canvas->pageSize = QString("Custom:%1x%2").arg(qRound(cur.width())).arg(qRound(cur.height()));
+                canvas->resetView();
+            }
+            QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
         });
-        auto* portBtn = makeChip("Port", canvas->pageOrientation == "portrait");
-        auto* landBtn = makeChip("Land", canvas->pageOrientation == "landscape");
+        psGrid->addWidget(custSizeBtn, sizes.size() / 3, sizes.size() % 3);
+        lay->addLayout(psGrid);
+
+        if (isCustom) {
+            const QSizeF curSz = pageDimensions(canvas->pageSize, canvas->pageOrientation);
+            auto* custRow = new QHBoxLayout();
+            custRow->setSpacing(6);
+            const QString spinCss = QString(
+                "QSpinBox { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 3px 6px; font-size: 12px; }"
+            ).arg(chipBg, fg, theme.cardBorder.name(QColor::HexArgb));
+            auto* wSpin = new QSpinBox(bgPopover_);
+            wSpin->setObjectName("customPageWidth");
+            wSpin->setRange(200, 4000);
+            wSpin->setSingleStep(20);
+            wSpin->setSuffix(" px");
+            wSpin->setValue(qRound(curSz.width()));
+            wSpin->setStyleSheet(spinCss);
+
+            auto* xLbl = new QLabel("×", bgPopover_);
+            xLbl->setStyleSheet(QString("font-size: 12px; color: %1;").arg(muted));
+
+            auto* hSpin = new QSpinBox(bgPopover_);
+            hSpin->setObjectName("customPageHeight");
+            hSpin->setRange(200, 4000);
+            hSpin->setSingleStep(20);
+            hSpin->setSuffix(" px");
+            hSpin->setValue(qRound(curSz.height()));
+            hSpin->setStyleSheet(spinCss);
+
+            auto applyCustom = [this, wSpin, hSpin]() {
+                canvas->pageSize = QString("Custom:%1x%2").arg(wSpin->value()).arg(hSpin->value());
+                canvas->update();
+            };
+            connect(wSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [applyCustom](int) { applyCustom(); });
+            connect(hSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [applyCustom](int) { applyCustom(); });
+            custRow->addWidget(wSpin, 1);
+            custRow->addWidget(xLbl);
+            custRow->addWidget(hSpin, 1);
+            lay->addLayout(custRow);
+        }
+
+        auto* pfRow = new QHBoxLayout();
+        auto* portBtn = makeChip("Portrait", canvas->pageOrientation == "portrait");
+        auto* landBtn = makeChip("Landscape", canvas->pageOrientation == "landscape");
         connect(portBtn, &QPushButton::clicked, this, [this]() {
             canvas->pageOrientation = "portrait";
+            if (canvas->pageSize.startsWith("Custom:")) {
+                const QSizeF cur = pageDimensions(canvas->pageSize, "portrait");
+                canvas->pageSize = QString("Custom:%1x%2").arg(qRound(std::min(cur.width(), cur.height())))
+                                                         .arg(qRound(std::max(cur.width(), cur.height())));
+            }
             canvas->resetView();
             QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
         });
         connect(landBtn, &QPushButton::clicked, this, [this]() {
             canvas->pageOrientation = "landscape";
+            if (canvas->pageSize.startsWith("Custom:")) {
+                const QSizeF cur = pageDimensions(canvas->pageSize, "landscape");
+                canvas->pageSize = QString("Custom:%1x%2").arg(qRound(std::max(cur.width(), cur.height())))
+                                                         .arg(qRound(std::min(cur.width(), cur.height())));
+            }
             canvas->resetView();
             QTimer::singleShot(0, this, [this]() { if (bgPopoverOpen_) rebuildBgPopoverContent(); });
         });
-        pfRow->addWidget(sizeCombo, 1);
         pfRow->addWidget(portBtn);
         pfRow->addWidget(landBtn);
         lay->addLayout(pfRow);
@@ -1295,8 +1452,9 @@ void SlateMainWindow::rebuildImageBar() {
     } else {
         // Quick recolor swatches for selected strokes / shapes / notes / text
         QVector<QString> swatches;
-        if (prefs.contains("pen_palette")) {
-            for (const auto& s : prefs.value("pen_palette").toStringList()) swatches.append(s);
+        const QString penPalKey = theme.isDark ? "pen_palette_dark" : "pen_palette_light";
+        if (prefs.contains(penPalKey)) {
+            for (const auto& s : prefs.value(penPalKey).toStringList()) swatches.append(s);
         }
         if (swatches.isEmpty()) swatches = theme.isDark ? penSwatchesDark() : penSwatchesLight();
         const QString ringOff = theme.isDark ? "rgba(255,255,255,80)" : "rgba(15,23,42,75)";
@@ -1453,7 +1611,8 @@ void SlateMainWindow::selectPaletteColorIndex(int idx) {
     }
     const bool isHl = (t == "highlighter");
     QVector<QString> swatches;
-    const QString palKey = isHl ? "highlighter_palette" : "pen_palette";
+    const QString palKey = isHl ? "highlighter_palette"
+                                : (theme.isDark ? "pen_palette_dark" : "pen_palette_light");
     if (prefs.contains(palKey)) {
         for (const auto& s : prefs.value(palKey).toStringList()) swatches.append(s);
     }
@@ -1488,7 +1647,8 @@ void SlateMainWindow::cycleToolColor() {
     }
     const bool isHl = (t == "highlighter");
     QVector<QString> swatches;
-    const QString palKey = isHl ? "highlighter_palette" : "pen_palette";
+    const QString palKey = isHl ? "highlighter_palette"
+                                : (theme.isDark ? "pen_palette_dark" : "pen_palette_light");
     if (prefs.contains(palKey)) {
         for (const auto& s : prefs.value(palKey).toStringList()) swatches.append(s);
     }
@@ -1496,6 +1656,7 @@ void SlateMainWindow::cycleToolColor() {
         swatches = isHl ? highlighterSwatches() : (theme.isDark ? penSwatchesDark() : penSwatchesLight());
     }
     if (swatches.isEmpty()) return;
+    if (t == "pen") swatches.append("rainbow");
     const QString cur = isHl ? canvas->highlighterColor : canvas->strokeColor;
     int curIdx = -1;
     for (int i = 0; i < swatches.size(); ++i) {
@@ -1504,7 +1665,14 @@ void SlateMainWindow::cycleToolColor() {
             break;
         }
     }
-    selectPaletteColorIndex((curIdx + 1) % swatches.size());
+    const QString nextCol = swatches[(curIdx + 1) % swatches.size()];
+    if (nextCol == "rainbow") {
+        canvas->strokeColor = "rainbow";
+        canvas->updateToolCursor();
+        if (drawerOpen_) populateDrawer();
+    } else {
+        selectPaletteColorIndex((curIdx + 1) % swatches.size());
+    }
 }
 
 void SlateMainWindow::syncTabletWatcher() {
@@ -1568,10 +1736,18 @@ void SlateMainWindow::executeTabletAction(const QString& actionKey, bool isToolT
 
 void SlateMainWindow::toggleTheme() {
     const bool nextLight = theme.isDark;
+    const ThemePalette nextTheme = nextLight ? lightTheme() : darkTheme();
     prefs["theme"] = nextLight ? "light" : "dark";
-    prefs["default_bg_color"] = (nextLight ? lightTheme() : darkTheme()).defaultCanvasBg.name();
     savePrefs();
-    applyTheme(true);
+    const QString bgKey = nextLight ? "default_bg_color_light" : "default_bg_color_dark";
+    const QColor bg(prefs.value(bgKey).toString());
+    canvas->bgColor = bg.isValid() ? bg : nextTheme.defaultCanvasBg;
+    const QString prevDefInk = nextLight ? "#F8FAFC" : "#0F172A";
+    if (canvas->strokeColor.compare(prevDefInk, Qt::CaseInsensitive) == 0) {
+        canvas->strokeColor = nextLight ? "#0F172A" : "#F8FAFC";
+    }
+    applyTheme(false);
+    canvas->update();
 }
 
 void SlateMainWindow::setZenMode(bool enabled) {
@@ -1587,11 +1763,24 @@ void SlateMainWindow::setZenMode(bool enabled) {
 }
 
 void SlateMainWindow::openSettings() {
+    const bool wasLight = !theme.isDark;
     SlateSettingsDialog dlg(prefs, theme, this);
     if (dlg.exec() == QDialog::Accepted) {
         prefs = dlg.resultPrefs();
         savePrefs();
+        const bool nowLight = (prefs.value("theme", "dark").toString() == "light");
+        if (nowLight != wasLight) {
+            const ThemePalette nextTheme = nowLight ? lightTheme() : darkTheme();
+            const QString bgKey = nowLight ? "default_bg_color_light" : "default_bg_color_dark";
+            const QColor bg(prefs.value(bgKey).toString());
+            canvas->bgColor = bg.isValid() ? bg : nextTheme.defaultCanvasBg;
+            const QString prevDefInk = nowLight ? "#F8FAFC" : "#0F172A";
+            if (canvas->strokeColor.compare(prevDefInk, Qt::CaseInsensitive) == 0) {
+                canvas->strokeColor = nowLight ? "#0F172A" : "#F8FAFC";
+            }
+        }
         applyTheme(false);
+        canvas->update();
         relayout();
     }
     canvas->markCursorDirty();
@@ -1684,6 +1873,14 @@ void SlateMainWindow::resizeEvent(QResizeEvent* event) {
 }
 
 bool SlateMainWindow::eventFilter(QObject* obj, QEvent* event) {
+    if (event->type() == QEvent::Leave || event->type() == QEvent::Hide) {
+        if (obj == leftPill_ || obj == toolDock_ || obj == rightPill_ ||
+            obj == drawer_ || obj == bgPopover_ || obj == imageBar_ || obj == zoomPill_) {
+            QTimer::singleShot(0, canvas, [this]() {
+                if (canvas && canvas->underMouse()) canvas->updateToolCursor(true);
+            });
+        }
+    }
     return QMainWindow::eventFilter(obj, event);
 }
 

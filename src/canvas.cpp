@@ -1,6 +1,7 @@
 #include "canvas.h"
 #include "tablet_detector.h"
 
+#include <QWindow>
 #include <QApplication>
 #include <QBuffer>
 #include <QDragEnterEvent>
@@ -203,6 +204,13 @@ void SlateCanvas::updateToolCursor(bool force) {
     auto applyCursor = [&](const QCursor& cur) {
         if (needForce) unsetCursor();
         setCursor(cur);
+        if (underMouse()) {
+            if (auto* win = window()) {
+                if (auto* wh = win->windowHandle()) {
+                    wh->setCursor(cur);
+                }
+            }
+        }
     };
 
     if (et == "eraser") {
@@ -255,8 +263,8 @@ void SlateCanvas::updateToolCursor(bool force) {
         p.setRenderHint(QPainter::Antialiasing, true);
         const QPointF c(sz * 0.5, sz * 0.5);
         const QColor ink = (et == "highlighter") ? QColor(highlighterColor)
-                           : (et == "rainbow")   ? QColor("#38BDF8")
-                                                 : QColor(strokeColor);
+                           : (strokeColor.compare("rainbow", Qt::CaseInsensitive) == 0) ? QColor("#38BDF8")
+                                                                                         : QColor(strokeColor);
         if (cursorStyle == "dot") {
             p.setPen(QPen(QColor(0, 0, 0, 180), 2.0));
             p.setBrush(ink);
@@ -1728,6 +1736,7 @@ void SlateCanvas::paintNote(QPainter& p, const BoardItem& it, double alphaMul) c
     // Text
     p.setPen(QColor(it.textColor));
     QFont f = font();
+    if (!it.fontFamily.isEmpty()) f.setFamily(it.fontFamily);
     f.setPointSize(it.fontSize);
     p.setFont(f);
     p.drawText(r.adjusted(14, 14, -14, -14), Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, it.text);
@@ -1740,6 +1749,7 @@ void SlateCanvas::paintText(QPainter& p, const BoardItem& it, double alphaMul) c
     col.setAlphaF(std::clamp(alphaMul, 0.0, 1.0));
     p.setPen(col);
     QFont f = font();
+    if (!it.fontFamily.isEmpty()) f.setFamily(it.fontFamily);
     f.setPointSize(it.fontSize);
     f.setBold(it.bold);
     p.setFont(f);
@@ -2550,16 +2560,18 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
     }
     if (et == "pen" || et == "highlighter" || et == "rainbow") {
         if (!insideAnyPage(worldPos)) return;
+        const bool isRainbow = (et == "rainbow") ||
+                               (et == "pen" && strokeColor.compare("rainbow", Qt::CaseInsensitive) == 0);
         activeStroke_ = std::make_shared<BoardItem>();
         activeStroke_->kind = BoardItem::Kind::Stroke;
-        activeStroke_->penType = et;
+        activeStroke_->penType = isRainbow ? QStringLiteral("rainbow") : et;
         if (et == "highlighter") {
             activeStroke_->color = highlighterColor;
             activeStroke_->width = highlighterWidth;
             activeStroke_->opacity = highlighterOpacity;
             activeStroke_->style = "solid";
         } else {
-            activeStroke_->color = strokeColor;
+            activeStroke_->color = isRainbow ? QStringLiteral("#38BDF8") : strokeColor;
             activeStroke_->width = strokeWidth;
             activeStroke_->opacity = strokeOpacity;
             activeStroke_->style = strokeStyle;
@@ -2580,7 +2592,9 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         activeShape_->y1 = worldPos.y();
         activeShape_->x2 = worldPos.x();
         activeShape_->y2 = worldPos.y();
-        activeShape_->color = strokeColor;
+        activeShape_->color = (strokeColor.compare("rainbow", Qt::CaseInsensitive) == 0)
+                                  ? theme_.text.name()
+                                  : strokeColor;
         activeShape_->fillColor = fillColor;
         activeShape_->width = strokeWidth;
         activeShape_->opacity = strokeOpacity;
@@ -2618,9 +2632,12 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         it->x = worldPos.x();
         it->y = worldPos.y();
         it->text = "";
-        it->color = strokeColor;
+        it->color = (strokeColor.compare("rainbow", Qt::CaseInsensitive) == 0)
+                        ? theme_.text.name()
+                        : strokeColor;
         it->fontSize = textSize;
         it->bold = textBold;
+        it->fontFamily = textFont;
         startInlineEdit(it, true);
         return;
     }
@@ -3039,6 +3056,9 @@ void SlateCanvas::handleRelease(const QPointF&) {
 void SlateCanvas::syncInlineEditorGeometry() {
     if (!inlineEditor_ || !editingItem_) return;
     QFont f = font();
+    if (editingItem_->kind == BoardItem::Kind::Text && !editingItem_->fontFamily.isEmpty()) {
+        f.setFamily(editingItem_->fontFamily);
+    }
     const double scaledPt = std::max(8.0, editingItem_->fontSize * zoom);
     f.setPointSizeF(scaledPt);
     f.setBold(editingItem_->kind == BoardItem::Kind::Text && editingItem_->bold);
@@ -3274,7 +3294,8 @@ void SlateCanvas::tabletEvent(QTabletEvent* event) {
         tempTool_ = nextTemp;
         updateToolCursor(true);
         emit temporaryToolChanged(tempTool_);
-    } else if (cursorDirty_) {
+    } else if (cursorDirty_ || (underMouse() && cursor().shape() == Qt::ArrowCursor &&
+                                  effectiveTool() != "select" && cursorStyle != "system")) {
         updateToolCursor(true);
     }
 
@@ -3410,7 +3431,10 @@ void SlateCanvas::mousePressEvent(QMouseEvent* event) {
 
 void SlateCanvas::mouseMoveEvent(QMouseEvent* event) {
     if (tabletActive_) return;
-    if (cursorDirty_) updateToolCursor(true);
+    if (cursorDirty_ || (cursor().shape() == Qt::ArrowCursor &&
+                         effectiveTool() != "select" && cursorStyle != "system")) {
+        updateToolCursor(true);
+    }
     const bool mappedEraser = (effectiveTool() == "eraser");
     showEraserCursor_ = mappedEraser;
     Qt::MouseButtons moveBtns = event->buttons();
@@ -3518,8 +3542,11 @@ void SlateCanvas::keyReleaseEvent(QKeyEvent* event) {
 }
 
 void SlateCanvas::enterEvent(QEnterEvent* event) {
-    updateToolCursor(true);
     QWidget::enterEvent(event);
+    updateToolCursor(true);
+    QTimer::singleShot(0, this, [this]() {
+        if (underMouse()) updateToolCursor(true);
+    });
 }
 
 void SlateCanvas::leaveEvent(QEvent* event) {
@@ -3528,8 +3555,11 @@ void SlateCanvas::leaveEvent(QEvent* event) {
 }
 
 void SlateCanvas::focusInEvent(QFocusEvent* event) {
-    updateToolCursor(true);
     QWidget::focusInEvent(event);
+    updateToolCursor(true);
+    QTimer::singleShot(0, this, [this]() {
+        if (underMouse()) updateToolCursor(true);
+    });
 }
 
 void SlateCanvas::dragEnterEvent(QDragEnterEvent* event) {

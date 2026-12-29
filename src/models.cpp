@@ -71,6 +71,7 @@ QRectF BoardItem::tightBounds() const {
             break;
         case Kind::Text: {
             QFont f;
+            if (!fontFamily.isEmpty()) f.setFamily(fontFamily);
             f.setPointSize(fontSize);
             f.setBold(bold);
             const QFontMetricsF fm(f);
@@ -208,6 +209,7 @@ QJsonObject BoardItem::toJson() const {
             o["color"] = color;
             o["font_size"] = fontSize;
             o["bold"] = bold;
+            if (!fontFamily.isEmpty()) o["font_family"] = fontFamily;
             break;
         case Kind::Image:
             o["kind"] = "image";
@@ -271,6 +273,7 @@ std::shared_ptr<BoardItem> BoardItem::fromJson(const QJsonObject& obj) {
         it->color = obj["color"].toString("#F8FAFC");
         it->fontSize = obj["font_size"].toInt(22);
         it->bold = obj["bold"].toBool(false);
+        it->fontFamily = obj["font_family"].toString();
     } else if (k == "image") {
         it->kind = Kind::Image;
         it->x = obj["x"].toDouble();
@@ -863,8 +866,9 @@ bool exportSvgFile(const QString& path, const BoardState& state, QString* errOut
         } else if (it->kind == BoardItem::Kind::Text) {
             const QStringList lines = it->text.split('\n');
             const QString fw = it->bold ? QStringLiteral(" font-weight=\"bold\"") : QString();
-            svg += QString("  <text x=\"%1\" y=\"%2\" fill=\"%3\" font-size=\"%4\" font-family=\"sans-serif\"%5>")
-                       .arg(it->x).arg(it->y + it->fontSize).arg(xmlEsc(it->color)).arg(it->fontSize).arg(fw);
+            const QString ff = it->fontFamily.isEmpty() ? QStringLiteral("sans-serif") : xmlEsc(it->fontFamily);
+            svg += QString("  <text x=\"%1\" y=\"%2\" fill=\"%3\" font-size=\"%4\" font-family=\"%5\"%6>")
+                       .arg(it->x).arg(it->y + it->fontSize).arg(xmlEsc(it->color)).arg(it->fontSize).arg(ff, fw);
             for (int i = 0; i < lines.size(); ++i) {
                 svg += QString("<tspan x=\"%1\" dy=\"%2\">%3</tspan>")
                            .arg(it->x).arg(i == 0 ? QStringLiteral("0") : QStringLiteral("1.35em")).arg(xmlEsc(lines[i]));

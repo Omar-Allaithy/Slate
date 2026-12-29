@@ -13,6 +13,7 @@
 #include <QElapsedTimer>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QListWidget>
 #include <QPainter>
 #include <QPdfDocument>
 #include <QPdfWriter>
@@ -20,7 +21,9 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollBar>
+#include <QSettings>
 #include <QSignalSpy>
+#include <QSpinBox>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTest>
@@ -35,6 +38,14 @@ class SlateNuclearTests : public QObject {
     Q_OBJECT
 
 private slots:
+    void initTestCase() {
+        QStandardPaths::setTestModeEnabled(true);
+        QVERIFY(testConfigDir_.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, testConfigDir_.path());
+        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, testConfigDir_.path());
+    }
+
     void testUndoPageCountAndLayout() {
         SlateCanvas canvas(darkTheme());
         canvas.resize(1000, 700);
@@ -1310,7 +1321,7 @@ private slots:
         {
             SlateMainWindow w2;
             w2.selectTool("pen", false);
-            const QStringList penPal = w2.prefs.value("pen_palette").toStringList();
+            const QStringList penPal = w2.prefs.value(w2.theme.isDark ? "pen_palette_dark" : "pen_palette_light").toStringList();
             if (penPal.size() >= 2) {
                 w2.canvas->strokeColor = penPal[0];
                 emit w2.canvas->tabletActionTriggered("cycle_color", false);
@@ -1437,19 +1448,38 @@ private slots:
         win.show();
         QCoreApplication::processEvents();
 
-        // 1. Unified Shape tool on toolbar, no separate rect/ellipse/triangle buttons
-        bool hasShapeBtn = false, hasRectBtn = false, hasEllipseBtn = false, hasTriBtn = false;
+        // 1. Unified Shape tool on toolbar, no separate rect/ellipse/triangle/rainbow buttons
+        bool hasShapeBtn = false, hasRectBtn = false, hasEllipseBtn = false, hasTriBtn = false, hasRainbowBtn = false;
         for (auto* tb : win.findChildren<QToolButton*>()) {
             const QString tip = tb->toolTip();
             if (tip == "Shapes (R)") hasShapeBtn = true;
             if (tip == "Rectangle (R)") hasRectBtn = true;
             if (tip == "Ellipse (O)") hasEllipseBtn = true;
             if (tip == "Triangle") hasTriBtn = true;
+            if (tip == "Rainbow Pen") hasRainbowBtn = true;
         }
         QVERIFY(hasShapeBtn);
         QVERIFY(!hasRectBtn);
         QVERIFY(!hasEllipseBtn);
         QVERIFY(!hasTriBtn);
+        QVERIFY(!hasRainbowBtn);
+
+        // 1b. Rainbow swatch is inside Pen drawer and creates rainbow strokes
+        win.selectTool("pen", false);
+        win.selectTool("pen", true);
+        QCoreApplication::processEvents();
+        auto* rbSwatch = win.findChild<QToolButton*>("penColor_rainbow");
+        QVERIFY(rbSwatch != nullptr);
+        rbSwatch->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(win.canvas->strokeColor, QString("rainbow"));
+        QTest::mousePress(win.canvas, Qt::LeftButton, Qt::NoModifier, QPoint(120, 120));
+        QTest::mouseMove(win.canvas, QPoint(160, 140));
+        QTest::mouseRelease(win.canvas, Qt::LeftButton, Qt::NoModifier, QPoint(160, 140));
+        QVERIFY(!win.canvas->items.isEmpty());
+        QCOMPARE(win.canvas->items.last()->penType, QString("rainbow"));
+        win.selectTool("pen", true);  // close drawer
+        win.canvas->items.clear();
 
         // 2. Open Shape tool dropdown and verify all 8 shape pickers exist
         win.selectTool("shape", false);
@@ -1481,7 +1511,14 @@ private slots:
         QCOMPARE(win.canvas->shapeType, QString("ellipse"));
         QCOMPARE(win.canvas->strokeColor, colorBefore);
 
-        // 4b. Shape tool must use custom crosshair cursor (NOT Qt::ArrowCursor!)
+        // 4b. Shape tool must use custom crosshair cursor (NOT Qt::ArrowCursor!) and survive leave/enter
+        QVERIFY(win.canvas->cursor().shape() != Qt::ArrowCursor);
+        win.canvas->setCursor(Qt::ArrowCursor);
+        QEvent leaveEv(QEvent::Leave);
+        QCoreApplication::sendEvent(win.canvas, &leaveEv);
+        QEnterEvent enterEv(QPointF(200, 200), QPointF(200, 200), QPointF(200, 200));
+        QCoreApplication::sendEvent(win.canvas, &enterEv);
+        QCoreApplication::processEvents();
         QVERIFY(win.canvas->cursor().shape() != Qt::ArrowCursor);
 
         // 5. Sharp rectangle (no rx="8" in SVG) + 2D/3D coordinate axes drawing & bounds
@@ -1580,7 +1617,183 @@ private slots:
         QCOMPARE(qRound(win.canvas->zoom * 100.0), 100);
         emit win.canvas->tabletActionTriggered("zoom_out", false);
         QCOMPARE(qRound(win.canvas->zoom * 100.0), 95);
+
+        // 9. Per-theme background defaults, theme persistence on reopen, legacy migration,
+        //    separate pen palettes per theme, and Settings tab renamed to Defaults / App Defaults.
+        {
+            const QString lightDef = lightTheme().defaultCanvasBg.name();
+            if (!win.theme.isDark) win.toggleTheme();
+            win.prefs["default_bg_color_dark"] = "#000000";
+            win.prefs["default_bg_color_light"] = lightDef;
+            win.canvas->bgColor = QColor("#000000");
+            win.canvas->strokeColor = "#F8FAFC";
+
+            win.toggleTheme(); // -> Light (saves prefs automatically)
+            QVERIFY(!win.theme.isDark);
+            QCOMPARE(win.prefs.value("theme").toString(), QString("light"));
+            QCOMPARE(win.prefs.value("default_bg_color_dark").toString().toLower(), QString("#000000"));
+            QCOMPARE(win.prefs.value("default_bg_color_light").toString().toLower(), lightDef.toLower());
+            QCOMPARE(win.canvas->bgColor.name().toLower(), lightDef.toLower());
+            QCOMPARE(win.canvas->strokeColor.toLower(), QString("#0f172a"));
+
+            // Reopen fresh window in Light mode with legacy dark default_bg_color=#000000 present
+            {
+                QSettings qs("Slate", "SlateWhiteboard");
+                qs.setValue("default_bg_color", "#000000");
+                qs.remove("default_bg_color_dark");
+                qs.remove("default_bg_color_light");
+                qs.sync();
+
+                SlateMainWindow reopened;
+                QVERIFY(!reopened.theme.isDark);
+                QCOMPARE(reopened.prefs.value("default_bg_color_dark").toString().toLower(), QString("#000000"));
+                QCOMPARE(reopened.prefs.value("default_bg_color_light").toString().toLower(), lightDef.toLower());
+                QVERIFY(reopened.canvas->bgColor.lightness() > 200);
+            }
+
+            // Separate Dark and Light pen palettes apply dynamically per theme
+            QStringList darkPal = win.prefs.value("pen_palette_dark").toStringList();
+            QStringList lightPal = win.prefs.value("pen_palette_light").toStringList();
+            QCOMPARE(darkPal.size(), 8);
+            QCOMPARE(lightPal.size(), 8);
+            darkPal[0] = "#112233";
+            darkPal[1] = "#445566";
+            lightPal[0] = "#AABBCC";
+            lightPal[1] = "#DDEEFF";
+            win.prefs["pen_palette_dark"] = darkPal;
+            win.prefs["pen_palette_light"] = lightPal;
+
+            // Currently Light -> uses lightPal
+            win.selectTool("pen", false);
+            win.canvas->strokeColor = "#AABBCC";
+            emit win.canvas->tabletActionTriggered("cycle_color", false);
+            QCOMPARE(win.canvas->strokeColor.toUpper(), QString("#DDEEFF"));
+
+            // Toggle back -> Dark -> uses darkPal & #000000 background
+            win.toggleTheme();
+            QVERIFY(win.theme.isDark);
+            QCOMPARE(win.canvas->bgColor.name().toLower(), QString("#000000"));
+            win.selectTool("pen", false);
+            win.canvas->strokeColor = "#112233";
+            emit win.canvas->tabletActionTriggered("cycle_color", false);
+            QCOMPARE(win.canvas->strokeColor.toUpper(), QString("#445566"));
+
+            // Settings dialog shows "Defaults" / "App Defaults" and both pen palettes + bg rows
+            SlateSettingsDialog dlg(win.prefs, win.theme, TabletDeviceInfo{}, &win);
+            auto* navList = dlg.findChild<QListWidget*>();
+            QVERIFY(navList != nullptr);
+            bool foundDefaultsTab = false;
+            for (int i = 0; i < navList->count(); ++i) {
+                if (navList->item(i)->text() == "Defaults") foundDefaultsTab = true;
+                QVERIFY(navList->item(i)->text() != "Document");
+            }
+            QVERIFY(foundDefaultsTab);
+            bool foundAppDefaultsHdr = false;
+            for (auto* lbl : dlg.findChildren<QLabel*>()) {
+                if (lbl->text() == "App Defaults") foundAppDefaultsHdr = true;
+            }
+            QVERIFY(foundAppDefaultsHdr);
+            QVERIFY(dlg.findChild<QPushButton*>("defaultBgDark_custom") != nullptr);
+            QVERIFY(dlg.findChild<QPushButton*>("defaultBgLight_custom") != nullptr);
+            QVERIFY(dlg.findChild<QPushButton*>("penPalDark_0") != nullptr);
+            QVERIFY(dlg.findChild<QPushButton*>("penPalLight_0") != nullptr);
+        }
+
+        // 10. Text tool preset font chips + BoardItem serialization + SVG export
+        win.selectTool("text", false);
+        win.selectTool("text", true);
+        QCoreApplication::processEvents();
+        auto* monoBtn = win.findChild<QToolButton*>("textFont_mono");
+        auto* comicBtn = win.findChild<QToolButton*>("textFont_comic");
+        QVERIFY(monoBtn != nullptr && comicBtn != nullptr);
+        monoBtn->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(win.canvas->textFont, QString("Monospace"));
+
+        auto txtItem = std::make_shared<BoardItem>();
+        txtItem->kind = BoardItem::Kind::Text;
+        txtItem->x = 50; txtItem->y = 50;
+        txtItem->text = "Hello";
+        txtItem->fontSize = 20;
+        txtItem->fontFamily = "Monospace";
+        const auto rtTxt = BoardItem::fromJson(txtItem->toJson());
+        QCOMPARE(rtTxt->fontFamily, QString("Monospace"));
+        win.selectTool("text", true);
+
+        // 11. Page size presets + Custom WxH in Document & Background popover
+        win.canvas->layoutMode = "fixed";
+        win.toggleBgPopover();
+        QCoreApplication::processEvents();
+        auto* a3Btn = win.findChild<QPushButton*>("pageSize_A3");
+        auto* custBtn = win.findChild<QPushButton*>("pageSize_Custom");
+        QVERIFY(a3Btn != nullptr && custBtn != nullptr);
+        a3Btn->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(win.canvas->pageSize, QString("A3"));
+
+        custBtn = win.findChild<QPushButton*>("pageSize_Custom");
+        QVERIFY(custBtn != nullptr);
+        custBtn->click();
+        QCoreApplication::processEvents();
+        auto* wSpin = win.findChild<QSpinBox*>("customPageWidth");
+        auto* hSpin = win.findChild<QSpinBox*>("customPageHeight");
+        QVERIFY(wSpin != nullptr && hSpin != nullptr);
+        wSpin->setValue(900);
+        hSpin->setValue(1200);
+        QCOMPARE(win.canvas->pageSize, QString("Custom:900x1200"));
+        QCOMPARE(pageDimensions(win.canvas->pageSize, "portrait"), QSizeF(900, 1200));
+        win.toggleBgPopover();
+
+        // 12. Settings Document default custom page size + syncing when switching Infinite -> Fixed
+        {
+            SlateSettingsDialog dlg(win.prefs, win.theme, TabletDeviceInfo{}, &win);
+            auto* szCb = dlg.findChild<QComboBox*>("defaultPageSizeCombo");
+            auto* dw = dlg.findChild<QSpinBox*>("defaultCustomPageWidth");
+            auto* dh = dlg.findChild<QSpinBox*>("defaultCustomPageHeight");
+            QVERIFY(szCb && dw && dh);
+            szCb->setCurrentIndex(szCb->findData("Custom"));
+            dw->setValue(1050);
+            dh->setValue(1400);
+            for (auto* b : dlg.findChildren<QPushButton*>()) {
+                if (b->text() == "Apply") { b->click(); break; }
+            }
+            win.prefs = dlg.resultPrefs();
+            QCOMPARE(win.prefs.value("default_page_size").toString(), QString("Custom:1050x1400"));
+
+            win.canvas->layoutMode = "infinite";
+            win.canvas->pageSize = "A4";
+            win.toggleBgPopover();
+            QCoreApplication::processEvents();
+            for (auto* b : win.findChildren<QPushButton*>()) {
+                if (b->text() == "Fixed") { b->click(); break; }
+            }
+            QCoreApplication::processEvents();
+            QCOMPARE(win.canvas->pageSize, QString("Custom:1050x1400"));
+            win.toggleBgPopover();
+        }
+
+        // 13. Every UI icon loads cleanly from embedded Lucide SVGs with non-empty alpha pixels
+        const QStringList allIcons = {
+            "select", "pan", "pen", "highlighter", "laser", "eraser",
+            "rect", "ellipse", "diamond", "triangle", "line", "arrow", "coord2d", "coord3d",
+            "note", "text", "image", "undo", "redo", "menu", "grid",
+            "sun", "moon", "zen", "fullscreen", "plus", "minus",
+            "chevron_left", "chevron_right", "trash", "front", "back", "settings", "export"
+        };
+        for (const QString& iconName : allIcons) {
+            const QImage img = makeIcon(iconName, QColor("#FFFFFF"), 24).pixmap(24, 24).toImage();
+            bool hasInk = false;
+            for (int y = 0; y < img.height() && !hasInk; ++y) {
+                for (int x = 0; x < img.width(); ++x) {
+                    if (qAlpha(img.pixel(x, y)) > 0) { hasInk = true; break; }
+                }
+            }
+            QVERIFY2(hasInk, qPrintable("Icon rendered empty: " + iconName));
+        }
     }
+
+private:
+    QTemporaryDir testConfigDir_;
 };
 
 QTEST_MAIN(SlateNuclearTests)

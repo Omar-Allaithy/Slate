@@ -1,5 +1,39 @@
 <RCC>
   <qresource prefix="/">
     <file alias="icons/slate-whiteboard.svg">packaging/slate-whiteboard.svg</file>
+    <file alias="icons/ui/arrow.svg">src/icons/arrow.svg</file>
+    <file alias="icons/ui/back.svg">src/icons/back.svg</file>
+    <file alias="icons/ui/chevron_left.svg">src/icons/chevron_left.svg</file>
+    <file alias="icons/ui/chevron_right.svg">src/icons/chevron_right.svg</file>
+    <file alias="icons/ui/coord2d.svg">src/icons/coord2d.svg</file>
+    <file alias="icons/ui/coord3d.svg">src/icons/coord3d.svg</file>
+    <file alias="icons/ui/diamond.svg">src/icons/diamond.svg</file>
+    <file alias="icons/ui/ellipse.svg">src/icons/ellipse.svg</file>
+    <file alias="icons/ui/eraser.svg">src/icons/eraser.svg</file>
+    <file alias="icons/ui/export.svg">src/icons/export.svg</file>
+    <file alias="icons/ui/front.svg">src/icons/front.svg</file>
+    <file alias="icons/ui/fullscreen.svg">src/icons/fullscreen.svg</file>
+    <file alias="icons/ui/grid.svg">src/icons/grid.svg</file>
+    <file alias="icons/ui/highlighter.svg">src/icons/highlighter.svg</file>
+    <file alias="icons/ui/image.svg">src/icons/image.svg</file>
+    <file alias="icons/ui/laser.svg">src/icons/laser.svg</file>
+    <file alias="icons/ui/line.svg">src/icons/line.svg</file>
+    <file alias="icons/ui/menu.svg">src/icons/menu.svg</file>
+    <file alias="icons/ui/minus.svg">src/icons/minus.svg</file>
+    <file alias="icons/ui/moon.svg">src/icons/moon.svg</file>
+    <file alias="icons/ui/note.svg">src/icons/note.svg</file>
+    <file alias="icons/ui/pan.svg">src/icons/pan.svg</file>
+    <file alias="icons/ui/pen.svg">src/icons/pen.svg</file>
+    <file alias="icons/ui/plus.svg">src/icons/plus.svg</file>
+    <file alias="icons/ui/rect.svg">src/icons/rect.svg</file>
+    <file alias="icons/ui/redo.svg">src/icons/redo.svg</file>
+    <file alias="icons/ui/select.svg">src/icons/select.svg</file>
+    <file alias="icons/ui/settings.svg">src/icons/settings.svg</file>
+    <file alias="icons/ui/sun.svg">src/icons/sun.svg</file>
+    <file alias="icons/ui/text.svg">src/icons/text.svg</file>
+    <file alias="icons/ui/trash.svg">src/icons/trash.svg</file>
+    <file alias="icons/ui/triangle.svg">src/icons/triangle.svg</file>
+    <file alias="icons/ui/undo.svg">src/icons/undo.svg</file>
+    <file alias="icons/ui/zen.svg">src/icons/zen.svg</file>
   </qresource>
 </RCC>
