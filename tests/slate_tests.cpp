@@ -1333,6 +1333,103 @@ private slots:
             emit w2.canvas->tabletActionTriggered("cycle_color", false);
             QCOMPARE(w2.canvas->strokeColor, penColorBefore);
         }
+
+        // 7. Universal TabletPadWatcher key capture + custom signature routing (no brand hardcodes required)
+        {
+            TabletPadWatcher watcher;
+            QSignalSpy padSpy(&watcher, &TabletPadWatcher::tabletPadButtonEvent);
+            QSignalSpy capSpy(&watcher, &TabletPadWatcher::padKeyCaptured);
+
+            // Capture an arbitrary Ctrl+F5 shortcut (e.g. Huion/Veikk/user-rebound key)
+            watcher.startCapture();
+            watcher.processKeyEvent(29 /* KEY_LEFTCTRL */, true, true);
+            watcher.processKeyEvent(63 /* KEY_F5 */, true, true);
+            watcher.processKeyEvent(63 /* KEY_F5 */, false, true);
+            watcher.processKeyEvent(29 /* KEY_LEFTCTRL */, false, true);
+            QCOMPARE(capSpy.count(), 1);
+            const QString recordedSig = capSpy.at(0).at(0).toString();
+            QCOMPARE(capSpy.at(0).at(1).toString(), QString("Ctrl+F5"));
+
+            // Bind recorded signature to Tablet Button 3 (index 2) and verify dispatch
+            watcher.setPadKeySignatures({QString(), QString(), recordedSig});
+            watcher.processKeyEvent(29 /* KEY_LEFTCTRL */, true, true);
+            watcher.processKeyEvent(63 /* KEY_F5 */, true, true);
+            watcher.processKeyEvent(63 /* KEY_F5 */, false, true);
+            watcher.processKeyEvent(29 /* KEY_LEFTCTRL */, false, true);
+            QCOMPARE(padSpy.count(), 2);
+            QCOMPARE(padSpy.at(0).at(0).toInt(), 2);
+            QCOMPARE(padSpy.at(0).at(1).toBool(), true);
+            QCOMPARE(padSpy.at(1).at(0).toInt(), 2);
+            QCOMPARE(padSpy.at(1).at(1).toBool(), false);
+
+            // Verify all 8 unconfigured fallback virtual-keyboard buttons map cleanly 0..7 without offset
+            watcher.setPadKeySignatures({});
+            padSpy.clear();
+            auto tapKey = [&](int code, bool withCtrl = false) {
+                if (withCtrl) watcher.processKeyEvent(29 /* KEY_LEFTCTRL */, true, true);
+                watcher.processKeyEvent(code, true, true);
+                watcher.processKeyEvent(code, false, true);
+                if (withCtrl) watcher.processKeyEvent(29 /* KEY_LEFTCTRL */, false, true);
+            };
+            tapKey(48 /* KEY_B */);
+            tapKey(18 /* KEY_E */);
+            tapKey(56 /* KEY_LEFTALT */);
+            tapKey(57 /* KEY_SPACE */);
+            tapKey(31 /* KEY_S */, true);
+            tapKey(44 /* KEY_Z */, true);
+            tapKey(13 /* KEY_EQUAL */, true);
+            tapKey(12 /* KEY_MINUS */, true);
+            QCOMPARE(padSpy.count(), 16);
+            for (int b = 0; b < 8; ++b) {
+                QCOMPARE(padSpy.at(b * 2).at(0).toInt(), b);
+                QCOMPARE(padSpy.at(b * 2).at(1).toBool(), true);
+                QCOMPARE(padSpy.at(b * 2 + 1).at(0).toInt(), b);
+                QCOMPARE(padSpy.at(b * 2 + 1).at(1).toBool(), false);
+            }
+        }
+
+        // 8. Automatic rubberIsPenBtn2 detection:
+        //    - BTN_TOOL_RUBBER without BTN_STYLUS2 (e.g. XP-Pen 0xc03) -> rubberIsPenBtn2 = true
+        //    - BTN_TOOL_RUBBER WITH BTN_STYLUS2 (e.g. Wacom physical tail eraser 0x1803) -> rubberIsPenBtn2 = false
+        {
+            QTemporaryDir xpDir;
+            QVERIFY(xpDir.isValid());
+            const QString xpDev = xpDir.filePath("event1/device");
+            QVERIFY(QDir().mkpath(xpDev + "/id"));
+            QVERIFY(QDir().mkpath(xpDev + "/capabilities"));
+            auto ws = [](const QString& p, const QString& val) {
+                QFile f(p); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(val.toUtf8());
+            };
+            ws(xpDev + "/name", "Generic Pen");
+            ws(xpDev + "/id/vendor", "28bd\n");
+            ws(xpDev + "/id/product", "0947\n");
+            ws(xpDev + "/id/bustype", "0003\n");
+            ws(xpDev + "/capabilities/key", "c03 0 0 0 0 0\n");  // BTN_TOOL_PEN(320)+BTN_TOOL_RUBBER(321)+BTN_STYLUS(331)
+            const TabletDeviceInfo xpInfo = detectGraphicsTablet(xpDir.path(), "/nonexistent-libwacom");
+            QVERIFY(xpInfo.connected);
+            QVERIFY2(xpInfo.rubberIsPenBtn2, "BTN_TOOL_RUBBER without BTN_STYLUS2 must auto-map to Pen Button 2");
+
+            ws(xpDev + "/capabilities/key", "1803 0 0 0 0 0\n");  // + BTN_STYLUS2(332)
+            const TabletDeviceInfo wacomInfo = detectGraphicsTablet(xpDir.path(), "/nonexistent-libwacom");
+            QVERIFY(wacomInfo.connected);
+            QVERIFY2(!wacomInfo.rubberIsPenBtn2, "Pen with BTN_STYLUS2 + BTN_TOOL_RUBBER has a real tail eraser");
+        }
+
+        // 9. Settings UI: no confusing rubberBtn2 checkbox, Bind Key buttons shown for virtual-keyboard tablets
+        {
+            TabletDeviceInfo virtTab;
+            virtTab.connected = true;
+            virtTab.name = "Virtual Pad Tablet";
+            virtTab.tabletButtonCount = 8;
+            virtTab.penButtonCount = 2;
+            virtTab.hasVirtualPadKeyboard = true;
+
+            SlateSettingsDialog dlg(win.prefs, win.theme, virtTab, &win);
+            QVERIFY(dlg.findChild<QCheckBox*>("tabletRubberBtn2Check") == nullptr);
+            for (int i = 0; i < 8; ++i) {
+                QVERIFY(dlg.findChild<QPushButton*>(QString("tabletPadBind_%1").arg(i)) != nullptr);
+            }
+        }
     }
 };
 

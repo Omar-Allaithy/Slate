@@ -283,6 +283,12 @@ TabletDeviceInfo detectGraphicsTablet(const QString& sysInputRoot, const QString
         info.penButtonCount = maxPen;
         info.tabletButtonCount = sumPad;
         info.rubberIsPenBtn2 = (hasRubber && !hasStylus2);
+        for (const auto& ev : candidates) {
+            if (info.eventNodes.contains(ev.devNode) && ev.name.contains("Keyboard", Qt::CaseInsensitive)) {
+                info.hasVirtualPadKeyboard = true;
+                break;
+            }
+        }
 
         // Enrich exact tablet/pen button counts from libwacom database
         QDir lwDir(libwacomDir);
@@ -333,6 +339,72 @@ TabletPadWatcher::~TabletPadWatcher() {
     closeAll();
 }
 
+QString formatEvdevKeySignature(int code, bool ctrl, bool alt, bool shift) {
+    return QString("k:%1:c%2a%3s%4").arg(code).arg(ctrl ? 1 : 0).arg(alt ? 1 : 0).arg(shift ? 1 : 0);
+}
+
+static QString evdevKeyCodeName(int code) {
+    switch (code) {
+        case KEY_A: return "A"; case KEY_B: return "B"; case KEY_C: return "C"; case KEY_D: return "D";
+        case KEY_E: return "E"; case KEY_F: return "F"; case KEY_G: return "G"; case KEY_H: return "H";
+        case KEY_I: return "I"; case KEY_J: return "J"; case KEY_K: return "K"; case KEY_L: return "L";
+        case KEY_M: return "M"; case KEY_N: return "N"; case KEY_O: return "O"; case KEY_P: return "P";
+        case KEY_Q: return "Q"; case KEY_R: return "R"; case KEY_S: return "S"; case KEY_T: return "T";
+        case KEY_U: return "U"; case KEY_V: return "V"; case KEY_W: return "W"; case KEY_X: return "X";
+        case KEY_Y: return "Y"; case KEY_Z: return "Z";
+        case KEY_0: return "0"; case KEY_1: return "1"; case KEY_2: return "2"; case KEY_3: return "3";
+        case KEY_4: return "4"; case KEY_5: return "5"; case KEY_6: return "6"; case KEY_7: return "7";
+        case KEY_8: return "8"; case KEY_9: return "9";
+        case KEY_SPACE: return "Space";
+        case KEY_TAB: return "Tab";
+        case KEY_ENTER: return "Enter";
+        case KEY_ESC: return "Esc";
+        case KEY_BACKSPACE: return "Backspace";
+        case KEY_EQUAL: case KEY_KPPLUS: return "+";
+        case KEY_MINUS: case KEY_KPMINUS: return "-";
+        case KEY_LEFTBRACE: return "[";
+        case KEY_RIGHTBRACE: return "]";
+        case KEY_LEFTALT: case KEY_RIGHTALT: return "Alt";
+        case KEY_LEFTCTRL: case KEY_RIGHTCTRL: return "Ctrl";
+        case KEY_LEFTSHIFT: case KEY_RIGHTSHIFT: return "Shift";
+        case KEY_F1: return "F1"; case KEY_F2: return "F2"; case KEY_F3: return "F3"; case KEY_F4: return "F4";
+        case KEY_F5: return "F5"; case KEY_F6: return "F6"; case KEY_F7: return "F7"; case KEY_F8: return "F8";
+        case KEY_F9: return "F9"; case KEY_F10: return "F10"; case KEY_F11: return "F11"; case KEY_F12: return "F12";
+        default: return QString("Key%1").arg(code);
+    }
+}
+
+QString humanEvdevKeyLabel(const QString& sig) {
+    if (!sig.startsWith("k:")) return QString();
+    const QStringList parts = sig.split(':');
+    if (parts.size() < 3) return QString();
+    const int code = parts[1].toInt();
+    const QString mods = parts[2];
+    const bool c = mods.contains("c1");
+    const bool a = mods.contains("a1");
+    const bool s = mods.contains("s1");
+    QStringList out;
+    if (c && code != KEY_LEFTCTRL && code != KEY_RIGHTCTRL) out << "Ctrl";
+    if (a && code != KEY_LEFTALT && code != KEY_RIGHTALT) out << "Alt";
+    if (s && code != KEY_LEFTSHIFT && code != KEY_RIGHTSHIFT) out << "Shift";
+    out << evdevKeyCodeName(code);
+    return out.join('+');
+}
+
+static const QVector<std::pair<int, QString>>& defaultPadKeyFallback() {
+    static const QVector<std::pair<int, QString>> list = {
+        {0, formatEvdevKeySignature(KEY_B, false, false, false)},
+        {1, formatEvdevKeySignature(KEY_E, false, false, false)},
+        {2, formatEvdevKeySignature(KEY_LEFTALT, false, false, false)},
+        {3, formatEvdevKeySignature(KEY_SPACE, false, false, false)},
+        {4, formatEvdevKeySignature(KEY_S, true, false, false)},
+        {5, formatEvdevKeySignature(KEY_Z, true, false, false)},
+        {6, formatEvdevKeySignature(KEY_EQUAL, true, false, false)},
+        {7, formatEvdevKeySignature(KEY_MINUS, true, false, false)},
+    };
+    return list;
+}
+
 void TabletPadWatcher::closeAll() {
     for (int fd : kbdFds_) {
         if (fd >= 0) ::ioctl(fd, EVIOCGRAB, 0);
@@ -348,11 +420,12 @@ void TabletPadWatcher::closeAll() {
         if (fd >= 0) ::close(fd);
     }
     fds_.clear();
-    modCtrl_ = modAlt_ = modShift_ = altSoloPending_ = false;
+    modCtrl_ = modAlt_ = modShift_ = false;
+    altSoloBtnIdx_ = -1;
 }
 
 void TabletPadWatcher::updateGrabs() {
-    const int grab = windowActive_ ? 1 : 0;
+    const int grab = (windowActive_ || capturing_) ? 1 : 0;
     for (int fd : kbdFds_) {
         if (fd >= 0) ::ioctl(fd, EVIOCGRAB, grab);
     }
@@ -361,6 +434,20 @@ void TabletPadWatcher::updateGrabs() {
 void TabletPadWatcher::setWindowActive(bool active) {
     if (windowActive_ == active) return;
     windowActive_ = active;
+    updateGrabs();
+}
+
+void TabletPadWatcher::setPadKeySignatures(const QStringList& sigs) {
+    padKeySigs_ = sigs;
+}
+
+void TabletPadWatcher::startCapture() {
+    capturing_ = true;
+    updateGrabs();
+}
+
+void TabletPadWatcher::stopCapture() {
+    capturing_ = false;
     updateGrabs();
 }
 
@@ -394,63 +481,84 @@ void TabletPadWatcher::handleFdReadable(int fd, bool isKeyboardNode) {
     while (::read(fd, &ev, sizeof(ev)) == static_cast<ssize_t>(sizeof(ev))) {
         if (ev.type != EV_KEY) continue;
         if (ev.value != 0 && ev.value != 1) continue;  // ignore auto-repeat (value == 2)
-        const bool pressed = (ev.value == 1);
-
-        if (ev.code >= BTN_0 && ev.code <= BTN_9) {
-            emit tabletPadButtonEvent(ev.code - BTN_0, pressed);
-            continue;
-        }
-        if (ev.code == BTN_STYLUS) {
-            emit stylusButtonEvent(0, pressed);
-            continue;
-        }
-        if (ev.code == BTN_STYLUS2) {
-            emit stylusButtonEvent(1, pressed);
-            continue;
-        }
-        if (ev.code == BTN_STYLUS3) {
-            emit stylusButtonEvent(2, pressed);
-            continue;
-        }
-
-        if (!isKeyboardNode) continue;
-
-        if (ev.code == KEY_LEFTCTRL || ev.code == KEY_RIGHTCTRL) {
-            modCtrl_ = pressed;
-            if (pressed) altSoloPending_ = false;
-            continue;
-        }
-        if (ev.code == KEY_LEFTSHIFT || ev.code == KEY_RIGHTSHIFT) {
-            modShift_ = pressed;
-            if (pressed) altSoloPending_ = false;
-            continue;
-        }
-        if (ev.code == KEY_LEFTALT || ev.code == KEY_RIGHTALT) {
-            modAlt_ = pressed;
-            if (pressed && !modCtrl_ && !modShift_) {
-                altSoloPending_ = true;
-                emit tabletPadButtonEvent(2, true);
-            } else if (!pressed && altSoloPending_) {
-                altSoloPending_ = false;
-                emit tabletPadButtonEvent(2, false);
-            }
-            continue;
-        }
-
-        altSoloPending_ = false;
-        // XP-Pen Deco 01 V3 express key keyboard mappings:
-        // K1=B (0), K2=E (1), K3=Alt (2), K4=Space (3), K5=Ctrl+S (4), K6=Ctrl+Z (5), K7=Ctrl++ (6), K8=Ctrl+- (7)
-        if (!modCtrl_ && !modAlt_ && !modShift_) {
-            if (ev.code == KEY_B) emit tabletPadButtonEvent(0, pressed);
-            else if (ev.code == KEY_E) emit tabletPadButtonEvent(1, pressed);
-            else if (ev.code == KEY_SPACE) emit tabletPadButtonEvent(3, pressed);
-        } else if (modCtrl_ && !modAlt_ && !modShift_) {
-            if (ev.code == KEY_S) emit tabletPadButtonEvent(4, pressed);
-            else if (ev.code == KEY_Z) emit tabletPadButtonEvent(5, pressed);
-            else if (ev.code == KEY_EQUAL || ev.code == KEY_KPPLUS) emit tabletPadButtonEvent(6, pressed);
-            else if (ev.code == KEY_MINUS || ev.code == KEY_KPMINUS) emit tabletPadButtonEvent(7, pressed);
-        }
+        processKeyEvent(ev.code, ev.value == 1, isKeyboardNode);
     }
+}
+
+void TabletPadWatcher::processKeyEvent(int code, bool pressed, bool isKeyboardNode) {
+    if (code >= BTN_0 && code <= BTN_9) {
+        if (capturing_) return;
+        emit tabletPadButtonEvent(code - BTN_0, pressed);
+        return;
+    }
+    if (code == BTN_STYLUS) { emit stylusButtonEvent(0, pressed); return; }
+    if (code == BTN_STYLUS2) { emit stylusButtonEvent(1, pressed); return; }
+    if (code == BTN_STYLUS3) { emit stylusButtonEvent(2, pressed); return; }
+
+    if (!isKeyboardNode) return;
+
+    if (code == KEY_LEFTCTRL || code == KEY_RIGHTCTRL) {
+        modCtrl_ = pressed;
+        if (pressed) altSoloBtnIdx_ = -1;
+        return;
+    }
+    if (code == KEY_LEFTSHIFT || code == KEY_RIGHTSHIFT) {
+        modShift_ = pressed;
+        if (pressed) altSoloBtnIdx_ = -1;
+        return;
+    }
+
+    auto resolveButtonIdx = [this](const QString& sig, int keyCode) -> int {
+        for (int i = 0; i < padKeySigs_.size(); ++i) {
+            if (!padKeySigs_[i].isEmpty() && padKeySigs_[i] == sig) return i;
+        }
+        // Fallback for common unconfigured virtual-keyboard express keys
+        const int normCode = (keyCode == KEY_KPPLUS) ? KEY_EQUAL
+                             : (keyCode == KEY_KPMINUS) ? KEY_MINUS
+                             : (keyCode == KEY_RIGHTALT) ? KEY_LEFTALT
+                                                         : keyCode;
+        const QString normSig = formatEvdevKeySignature(normCode, modCtrl_, modAlt_, modShift_);
+        for (const auto& pair : defaultPadKeyFallback()) {
+            const int idx = pair.first;
+            if (idx < padKeySigs_.size() && !padKeySigs_[idx].isEmpty()) continue;  // user bound a different key to this button
+            if (pair.second == sig || pair.second == normSig) return idx;
+        }
+        return -1;
+    };
+
+    if (code == KEY_LEFTALT || code == KEY_RIGHTALT) {
+        modAlt_ = pressed;
+        const QString sig = formatEvdevKeySignature(KEY_LEFTALT, false, false, false);
+        if (pressed && !modCtrl_ && !modShift_) {
+            if (capturing_) {
+                capturing_ = false;
+                updateGrabs();
+                emit padKeyCaptured(sig, humanEvdevKeyLabel(sig));
+                return;
+            }
+            altSoloBtnIdx_ = resolveButtonIdx(sig, KEY_LEFTALT);
+            if (altSoloBtnIdx_ >= 0) emit tabletPadButtonEvent(altSoloBtnIdx_, true);
+        } else if (!pressed && altSoloBtnIdx_ >= 0) {
+            const int idx = altSoloBtnIdx_;
+            altSoloBtnIdx_ = -1;
+            emit tabletPadButtonEvent(idx, false);
+        }
+        return;
+    }
+
+    altSoloBtnIdx_ = -1;
+    const QString sig = formatEvdevKeySignature(code, modCtrl_, modAlt_, modShift_);
+    if (capturing_) {
+        if (pressed) {
+            capturing_ = false;
+            updateGrabs();
+            emit padKeyCaptured(sig, humanEvdevKeyLabel(sig));
+        }
+        return;
+    }
+
+    const int idx = resolveButtonIdx(sig, code);
+    if (idx >= 0) emit tabletPadButtonEvent(idx, pressed);
 }
 
 }  // namespace slate

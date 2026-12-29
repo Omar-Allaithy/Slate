@@ -39,17 +39,21 @@ private:
     QCheckBox* tabletOverrideCheck_ = nullptr;
     QWidget* tabletMapBox_ = nullptr;
     QVBoxLayout* tabletMapLay_ = nullptr;
+    TabletPadWatcher* padCaptureWatcher_ = nullptr;
+    int capturingPadIdx_ = -1;
 
     QStringList penActions_;
     QStringList penModes_;
     QStringList penActivations_;
     QStringList padActions_;
     QStringList padModes_;
+    QStringList padKeySigs_;
     QVector<QComboBox*> penCombos_;
     QVector<QComboBox*> penModeCombos_;
     QVector<QComboBox*> penActCombos_;
     QVector<QComboBox*> padCombos_;
     QVector<QComboBox*> padModeCombos_;
+    QVector<QPushButton*> padBindBtns_;
 };
 
 }  // namespace slate

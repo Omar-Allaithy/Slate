@@ -367,6 +367,19 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
     penActivations_ = prefs_.value("pen_btn_activations", QStringList{"nib", "hover", "nib"}).toStringList();
     padActions_ = prefs_.value("tablet_btn_actions", defaultTabletButtonActions()).toStringList();
     padModes_ = prefs_.value("tablet_btn_modes", QStringList{}).toStringList();
+    padKeySigs_ = prefs_.value("tablet_btn_key_sigs", QStringList{}).toStringList();
+
+    padCaptureWatcher_ = new TabletPadWatcher(this);
+    connect(padCaptureWatcher_, &TabletPadWatcher::padKeyCaptured, this, [this](const QString& sig, const QString& label) {
+        if (capturingPadIdx_ < 0 || capturingPadIdx_ >= padBindBtns_.size()) return;
+        while (padKeySigs_.size() <= capturingPadIdx_) padKeySigs_.append(QString());
+        padKeySigs_[capturingPadIdx_] = sig;
+        if (auto* btn = padBindBtns_[capturingPadIdx_]) {
+            btn->setText(label.isEmpty() ? "Auto" : label);
+            btn->setChecked(false);
+        }
+        capturingPadIdx_ = -1;
+    });
 
     populateTabletUi(initialTablet);
 
@@ -579,6 +592,7 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
         prefs_["pen_btn_activations"] = penActivations_;
         prefs_["tablet_btn_actions"] = padActions_;
         prefs_["tablet_btn_modes"] = padModes_;
+        prefs_["tablet_btn_key_sigs"] = padKeySigs_;
         prefs_["theme"] = themeCombo->currentData().toString();
         prefs_["toolbar_pos"] = dockPos->currentData().toString();
         prefs_["cursor_style"] = cursorCombo->currentData().toString();
@@ -671,6 +685,11 @@ void SlateSettingsDialog::populateTabletUi(const TabletDeviceInfo& tinfo) {
     penActCombos_.clear();
     padCombos_.clear();
     padModeCombos_.clear();
+    padBindBtns_.clear();
+    capturingPadIdx_ = -1;
+    if (padCaptureWatcher_) {
+        padCaptureWatcher_->setEnabled(tinfo.connected && tinfo.hasVirtualPadKeyboard, tinfo.eventNodes);
+    }
 
     const QString muted = theme_.textMuted.name();
     if (tinfo.connected) {
@@ -789,12 +808,46 @@ void SlateSettingsDialog::populateTabletUi(const TabletDeviceInfo& tinfo) {
         for (int i = 0; i < padCount; ++i) {
             const QString curAct = (i < padActions_.size()) ? padActions_[i] : defPad.value(i, "none");
             const QString curMode = (i < padModes_.size()) ? padModes_[i] : QStringLiteral("toggle");
-            padForm->addRow(QString("Tablet Button %1").arg(i + 1),
-                            makeButtonRow(curAct, curMode, QString(),
+            QWidget* rowW = makeButtonRow(curAct, curMode, QString(),
                                           QString("tabletBtnCombo_%1").arg(i),
                                           QString("tabletBtnMode_%1").arg(i),
                                           QString(),
-                                          padCombos_, padModeCombos_, nullptr));
+                                          padCombos_, padModeCombos_, nullptr);
+            if (tinfo.hasVirtualPadKeyboard || (i < padKeySigs_.size() && !padKeySigs_[i].isEmpty())) {
+                const QString sig = (i < padKeySigs_.size()) ? padKeySigs_[i] : QString();
+                const QString lbl = sig.isEmpty() ? QStringLiteral("Bind Key") : humanEvdevKeyLabel(sig);
+                auto* bindBtn = new QPushButton(lbl.isEmpty() ? QStringLiteral("Bind Key") : lbl);
+                bindBtn->setObjectName(QString("tabletPadBind_%1").arg(i));
+                bindBtn->setCheckable(true);
+                bindBtn->setStyleSheet("QPushButton { min-width: 82px; padding: 5px 8px; }");
+                bindBtn->setToolTip("Click, then press this physical tablet button to record its key shortcut");
+                connect(bindBtn, &QPushButton::clicked, this, [this, i, bindBtn]() {
+                    for (int j = 0; j < padBindBtns_.size(); ++j) {
+                        if (j != i && padBindBtns_[j]) {
+                            padBindBtns_[j]->setChecked(false);
+                            const QString s = (j < padKeySigs_.size()) ? padKeySigs_[j] : QString();
+                            padBindBtns_[j]->setText(s.isEmpty() ? QStringLiteral("Bind Key") : humanEvdevKeyLabel(s));
+                        }
+                    }
+                    if (bindBtn->isChecked()) {
+                        capturingPadIdx_ = i;
+                        bindBtn->setText("Press key...");
+                        if (padCaptureWatcher_) padCaptureWatcher_->startCapture();
+                    } else {
+                        capturingPadIdx_ = -1;
+                        const QString s = (i < padKeySigs_.size()) ? padKeySigs_[i] : QString();
+                        bindBtn->setText(s.isEmpty() ? QStringLiteral("Bind Key") : humanEvdevKeyLabel(s));
+                        if (padCaptureWatcher_) padCaptureWatcher_->stopCapture();
+                    }
+                });
+                if (auto* hl = qobject_cast<QHBoxLayout*>(rowW->layout())) {
+                    hl->addWidget(bindBtn);
+                }
+                padBindBtns_.append(bindBtn);
+            } else {
+                padBindBtns_.append(nullptr);
+            }
+            padForm->addRow(QString("Tablet Button %1").arg(i + 1), rowW);
         }
         tabletMapLay_->addLayout(padForm);
     }

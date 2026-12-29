@@ -1,6 +1,6 @@
 # Maintainer: Omar Allaithy <https://github.com/Omar-Allaithy/Slate>
 pkgname=slate-whiteboard
-pkgver=0.6.0
+pkgver=0.6.1
 pkgrel=1
 pkgdesc="Native C++20/Qt6 infinite whiteboard & PDF annotator"
 arch=('x86_64')

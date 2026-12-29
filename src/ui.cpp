@@ -290,6 +290,7 @@ void SlateMainWindow::loadPrefs() {
     prefs["pen_btn_activations"] = qs.value("pen_btn_activations", QStringList{"nib", "hover", "nib"});
     prefs["tablet_btn_actions"] = qs.value("tablet_btn_actions", defaultTabletButtonActions());
     prefs["tablet_btn_modes"] = qs.value("tablet_btn_modes", QStringList{});
+    prefs["tablet_btn_key_sigs"] = qs.value("tablet_btn_key_sigs", QStringList{});
     prefs["default_mode"] = qs.value("default_mode", "board");
     prefs["default_layout"] = qs.value("default_layout", "infinite");
     prefs["default_page_size"] = qs.value("default_page_size", "A4");
@@ -1469,6 +1470,7 @@ void SlateMainWindow::syncTabletWatcher() {
         padWatcher_->setEnabled(false, {});
         return;
     }
+    padWatcher_->setPadKeySignatures(prefs.value("tablet_btn_key_sigs", QStringList{}).toStringList());
     padWatcher_->setWindowActive(isActiveWindow());
     padWatcher_->setEnabled(info.connected, info.eventNodes);
 }

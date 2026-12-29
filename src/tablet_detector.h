@@ -17,6 +17,7 @@ struct TabletDeviceInfo {
     int tabletButtonCount = 0;
     int penButtonCount = 0;
     bool rubberIsPenBtn2 = false;
+    bool hasVirtualPadKeyboard = false;
     QStringList eventNodes;
 };
 
@@ -29,6 +30,8 @@ struct TabletActionDef {
 const QVector<TabletActionDef>& tabletActionDefs();
 QStringList defaultPenButtonActions();
 QStringList defaultTabletButtonActions();
+QString formatEvdevKeySignature(int code, bool ctrl, bool alt, bool shift);
+QString humanEvdevKeyLabel(const QString& sig);
 
 // Scans sysfs (/sys/class/input), libwacom .tablet/.stylus database, and Qt QInputDevice
 TabletDeviceInfo detectGraphicsTablet(const QString& sysInputRoot = QStringLiteral("/sys/class/input"),
@@ -51,11 +54,16 @@ public:
 
     void setEnabled(bool enabled, const QStringList& eventNodes);
     void setWindowActive(bool active);
+    void setPadKeySignatures(const QStringList& sigs);
+    void startCapture();
+    void stopCapture();
     bool isActive() const { return !fds_.isEmpty(); }
+    void processKeyEvent(int code, bool pressed, bool isKeyboardNode);
 
 signals:
     void tabletPadButtonEvent(int buttonIndex, bool pressed);
     void stylusButtonEvent(int buttonIndex, bool pressed);
+    void padKeyCaptured(const QString& signature, const QString& label);
 
 private:
     void closeAll();
@@ -65,11 +73,13 @@ private:
     QVector<int> fds_;
     QVector<int> kbdFds_;
     QVector<QObject*> notifiers_;
+    QStringList padKeySigs_;
     bool windowActive_ = true;
+    bool capturing_ = false;
     bool modCtrl_ = false;
     bool modAlt_ = false;
     bool modShift_ = false;
-    bool altSoloPending_ = false;
+    int altSoloBtnIdx_ = -1;
 };
 
 }  // namespace slate
