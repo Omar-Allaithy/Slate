@@ -93,6 +93,26 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
     buildImageBar();
     buildZoomBar();
     buildProgressPill();
+    padWatcher_ = new TabletPadWatcher(this);
+    connect(padWatcher_, &TabletPadWatcher::tabletPadButtonEvent, this, [this](int idx, bool pressed) {
+        if (!isActiveWindow()) return;
+        if (!prefs.value("tablet_override_enabled", true).toBool()) return;
+        const QStringList padActs = prefs.value("tablet_btn_actions", defaultTabletButtonActions()).toStringList();
+        const QString act = (idx >= 0 && idx < padActs.size())
+                                ? padActs[idx]
+                                : defaultTabletButtonActions().value(idx, QStringLiteral("none"));
+        const QStringList padModes = prefs.value("tablet_btn_modes", QStringList{}).toStringList();
+        const QString mode = (idx >= 0 && idx < padModes.size()) ? padModes[idx] : QStringLiteral("toggle");
+        const bool isTool = (act == "pen" || act == "highlighter" || act == "laser" ||
+                             act == "eraser" || act == "select" || act == "pan");
+        if (isTool && mode == "hold") {
+            canvas->setTemporaryTool(pressed ? act : QString());
+            return;
+        }
+        if (!pressed) return;
+        executeTabletAction(act, isTool && mode == "toggle");
+    });
+    connect(canvas, &SlateCanvas::tabletActionTriggered, this, &SlateMainWindow::executeTabletAction);
 
     // Connections
     connect(canvas, &SlateCanvas::canvasClicked, this, [this]() {
@@ -264,6 +284,12 @@ void SlateMainWindow::loadPrefs() {
     prefs["shape_snap"] = qs.value("shape_snap", true);
     prefs["eraser_fade_preview"] = qs.value("eraser_fade_preview", true);
     prefs["auto_select_image"] = qs.value("auto_select_image", true);
+    prefs["tablet_override_enabled"] = qs.value("tablet_override_enabled", true);
+    prefs["pen_btn_actions"] = qs.value("pen_btn_actions", defaultPenButtonActions());
+    prefs["pen_btn_modes"] = qs.value("pen_btn_modes", QStringList{"hold", "hold", "hold"});
+    prefs["pen_btn_activations"] = qs.value("pen_btn_activations", QStringList{"nib", "hover", "nib"});
+    prefs["tablet_btn_actions"] = qs.value("tablet_btn_actions", defaultTabletButtonActions());
+    prefs["tablet_btn_modes"] = qs.value("tablet_btn_modes", QStringList{});
     prefs["default_mode"] = qs.value("default_mode", "board");
     prefs["default_layout"] = qs.value("default_layout", "infinite");
     prefs["default_page_size"] = qs.value("default_page_size", "A4");
@@ -313,6 +339,10 @@ void SlateMainWindow::applyDocDefaultsToCanvas() {
     canvas->shapeSnap = prefs.value("shape_snap", true).toBool();
     canvas->eraserFadePreview = prefs.value("eraser_fade_preview", true).toBool();
     canvas->autoSelectImage = prefs.value("auto_select_image", true).toBool();
+    canvas->tabletOverrideEnabled = prefs.value("tablet_override_enabled", true).toBool();
+    canvas->penBtnActions = prefs.value("pen_btn_actions", defaultPenButtonActions()).toStringList();
+    canvas->penBtnModes = prefs.value("pen_btn_modes", QStringList{"hold", "hold", "hold"}).toStringList();
+    canvas->penBtnActivations = prefs.value("pen_btn_activations", QStringList{"nib", "hover", "nib"}).toStringList();
     canvas->cursorStyle = prefs.value("cursor_style", "crosshair").toString();
     canvas->updateToolCursor();
     updatePageHud(canvas->currentPageIdx,
@@ -335,7 +365,12 @@ void SlateMainWindow::applyTheme(bool updateCanvasBg) {
     canvas->shapeSnap = prefs.value("shape_snap", true).toBool();
     canvas->eraserFadePreview = prefs.value("eraser_fade_preview", true).toBool();
     canvas->autoSelectImage = prefs.value("auto_select_image", true).toBool();
+    canvas->tabletOverrideEnabled = prefs.value("tablet_override_enabled", true).toBool();
+    canvas->penBtnActions = prefs.value("pen_btn_actions", defaultPenButtonActions()).toStringList();
+    canvas->penBtnModes = prefs.value("pen_btn_modes", QStringList{"hold", "hold", "hold"}).toStringList();
+    canvas->penBtnActivations = prefs.value("pen_btn_activations", QStringList{"nib", "hover", "nib"}).toStringList();
     canvas->updateToolCursor();
+    syncTabletWatcher();
 
     const QString fg = theme.text.name();
     const QString hov = theme.hoverBg.name(QColor::HexArgb);
@@ -1391,6 +1426,96 @@ void SlateMainWindow::selectPaletteColorIndex(int idx) {
     else canvas->strokeColor = swatches[idx];
     canvas->updateToolCursor();
     if (drawerOpen_) populateDrawer();
+}
+
+void SlateMainWindow::cycleToolColor() {
+    const QString t = canvas->tool;
+    if (t == "eraser" || t == "pan" || t == "select" || t == "laser" || t == "rainbow") return;
+    if (t == "note") {
+        const auto& pairs = stickyColors();
+        if (!pairs.isEmpty()) {
+            canvas->noteColorIdx = (canvas->noteColorIdx + 1) % pairs.size();
+            if (drawerOpen_) populateDrawer();
+        }
+        return;
+    }
+    const bool isHl = (t == "highlighter");
+    QVector<QString> swatches;
+    const QString palKey = isHl ? "highlighter_palette" : "pen_palette";
+    if (prefs.contains(palKey)) {
+        for (const auto& s : prefs.value(palKey).toStringList()) swatches.append(s);
+    }
+    if (swatches.isEmpty()) {
+        swatches = isHl ? highlighterSwatches() : (theme.isDark ? penSwatchesDark() : penSwatchesLight());
+    }
+    if (swatches.isEmpty()) return;
+    const QString cur = isHl ? canvas->highlighterColor : canvas->strokeColor;
+    int curIdx = -1;
+    for (int i = 0; i < swatches.size(); ++i) {
+        if (swatches[i].compare(cur, Qt::CaseInsensitive) == 0) {
+            curIdx = i;
+            break;
+        }
+    }
+    selectPaletteColorIndex((curIdx + 1) % swatches.size());
+}
+
+void SlateMainWindow::syncTabletWatcher() {
+    if (!padWatcher_) return;
+    const TabletDeviceInfo info = detectGraphicsTablet();
+    if (canvas) canvas->rubberIsPenBtn2 = info.connected && info.rubberIsPenBtn2;
+    const bool enable = prefs.value("tablet_override_enabled", true).toBool();
+    if (!enable) {
+        padWatcher_->setEnabled(false, {});
+        return;
+    }
+    padWatcher_->setWindowActive(isActiveWindow());
+    padWatcher_->setEnabled(info.connected, info.eventNodes);
+}
+
+void SlateMainWindow::changeEvent(QEvent* event) {
+    QMainWindow::changeEvent(event);
+    if (event->type() == QEvent::ActivationChange && padWatcher_) {
+        padWatcher_->setWindowActive(isActiveWindow());
+    }
+}
+
+void SlateMainWindow::executeTabletAction(const QString& actionKey, bool isToolToggle) {
+    if (actionKey.isEmpty() || actionKey == "none") return;
+    if (actionKey == "undo") {
+        canvas->undo();
+    } else if (actionKey == "redo") {
+        canvas->redo();
+    } else if (actionKey == "zoom_in") {
+        canvas->setZoom(canvas->zoom * 1.15);
+    } else if (actionKey == "zoom_out") {
+        canvas->setZoom(canvas->zoom / 1.15);
+    } else if (actionKey == "reset_view") {
+        canvas->resetView();
+    } else if (actionKey == "prev_page") {
+        canvas->jumpToPage(canvas->currentPageIdx - 1);
+    } else if (actionKey == "next_page") {
+        canvas->jumpToPage(canvas->currentPageIdx + 1);
+    } else if (actionKey == "cycle_color") {
+        cycleToolColor();
+    } else if (actionKey == "toggle_zen") {
+        setZenMode(!zenMode_);
+    } else if (actionKey == "pen" || actionKey == "highlighter" || actionKey == "laser" ||
+               actionKey == "eraser" || actionKey == "select" || actionKey == "pan") {
+        if (isToolToggle) {
+            if (canvas->tool == actionKey) {
+                const QString restore = (preToggleTool_.isEmpty() || preToggleTool_ == actionKey)
+                                            ? QStringLiteral("pen")
+                                            : preToggleTool_;
+                selectTool(restore, false);
+            } else {
+                preToggleTool_ = canvas->tool;
+                selectTool(actionKey, false);
+            }
+        } else {
+            selectTool(actionKey, false);
+        }
+    }
 }
 
 void SlateMainWindow::toggleTheme() {

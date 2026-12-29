@@ -1,6 +1,7 @@
 #pragma once
 
 #include "canvas.h"
+#include "tablet_detector.h"
 #include "theme.h"
 
 #include <QMainWindow>
@@ -54,6 +55,7 @@ public:
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
+    void changeEvent(QEvent* event) override;
     bool eventFilter(QObject* obj, QEvent* event) override;
 
 private:
@@ -76,7 +78,10 @@ private:
     void syncToolButtons();
     void syncScrollBar();
     void selectPaletteColorIndex(int idx);
+    void cycleToolColor();
     void updatePageHud(int cur, int total);
+    void syncTabletWatcher();
+    void executeTabletAction(const QString& actionKey, bool isToolToggle = false);
 
     // Actions
     void actionNewBoard();
@@ -120,6 +125,8 @@ private:
     QPropertyAnimation* drawerAnim_ = nullptr;
     QMap<QString, QToolButton*> toolButtons_;
     QVector<QShortcut*> canvasShortcuts_;
+    TabletPadWatcher* padWatcher_ = nullptr;
+    QString preToggleTool_ = "pen";
     bool syncingScroll_ = false;
 };
 

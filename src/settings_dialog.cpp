@@ -4,11 +4,13 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QFormLayout>
+#include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSlider>
 #include <QStackedWidget>
 #include <QVBoxLayout>
@@ -17,7 +19,15 @@
 namespace slate {
 
 SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePalette& theme, QWidget* parent)
+    : SlateSettingsDialog(prefs, theme, detectGraphicsTablet(), parent) {}
+
+SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePalette& theme,
+                                         const TabletDeviceInfo& tabletOverride, QWidget* parent)
     : QDialog(parent), prefs_(prefs), theme_(theme) {
+    initUi(tabletOverride);
+}
+
+void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
     setWindowTitle("Slate Settings");
     resize(840, 620);
     setMinimumSize(780, 560);
@@ -25,7 +35,7 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     const QString bg = theme_.isDark ? "#181A22" : "#FFFFFF";
     const QString sideBg = theme_.isDark ? "#12141B" : "#F1F5F9";
     const QString fieldBg = theme_.isDark ? "#222530" : "#F8FAFC";
-    const QString border = theme_.isDark ? "rgba(255,255,255,34)" : "rgba(15,23,42,30)";
+    const QString border = theme_.isDark ? "#323646" : "#CBD5E1";
     const QString fg = theme_.text.name();
     const QString muted = theme_.textMuted.name();
     const QString acc = theme_.accent.name();
@@ -33,16 +43,22 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     setStyleSheet(QString(
         "QDialog { background: %1; color: %2; }"
         "QLabel { color: %2; font-size: 13px; background: transparent; }"
-        "QComboBox { background: %3; color: %2; border: 1px solid %4; border-radius: 8px; padding: 7px 12px; min-height: 22px; min-width: 240px; font-size: 13px; }"
-        "QComboBox::drop-down { border: none; width: 24px; }"
-        "QComboBox QAbstractItemView { background: %3; color: %2; border: 1px solid %4; selection-background-color: %6; selection-color: #FFFFFF; }"
+        "QComboBox { background: %3; color: %2; border: 1px solid %4; border-radius: 7px; padding: 6px 10px; min-height: 22px; min-width: 185px; font-size: 13px; }"
+        "QComboBox:hover, QComboBox:focus { border-color: %6; }"
+        "QComboBox::drop-down { border: none; width: 22px; }"
+        "QComboBox QAbstractItemView { background: %3; color: %2; border: 1px solid %4; selection-background-color: %6; selection-color: #FFFFFF; outline: none; }"
         "QListWidget { background: %5; border: none; padding: 8px; outline: none; font-size: 13px; }"
         "QListWidget::item { color: %7; padding: 11px 14px; border-radius: 9px; margin-bottom: 4px; }"
         "QListWidget::item:selected { background: %6; color: #FFFFFF; font-weight: 600; }"
         "QListWidget::item:hover:!selected { background: %3; color: %2; }"
-        "QPushButton { background: %3; color: %2; border: 1px solid %4; border-radius: 8px; padding: 8px 16px; font-size: 13px; min-height: 20px; }"
+        "QPushButton { background: %3; color: %2; border: 1px solid %4; border-radius: 7px; padding: 7px 14px; font-size: 13px; min-height: 20px; }"
         "QPushButton:hover { border-color: %6; }"
         "QCheckBox { color: %2; spacing: 9px; font-size: 13px; }"
+        "QCheckBox::indicator { width: 17px; height: 17px; border-radius: 4px; border: 1px solid %4; background: %3; }"
+        "QCheckBox::indicator:checked { background: %6; border-color: %6; }"
+        "QCheckBox:disabled { color: %7; }"
+        "QComboBox:disabled { color: %7; background: %1; border-color: %4; }"
+        "QLabel:disabled { color: %7; }"
         "QSlider::groove:horizontal { height: 5px; background: %4; border-radius: 2px; }"
         "QSlider::handle:horizontal { width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; background: %6; }"
         "QSlider::sub-page:horizontal { background: %6; border-radius: 2px; }"
@@ -64,7 +80,7 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
 
     auto* nav = new QListWidget(navWrap);
     nav->setStyleSheet("border: none;");
-    nav->addItems({"Document", "Drawing & Tools", "Appearance", "Tool Palettes"});
+    nav->addItems({"Document", "Drawing & Tools", "Tablet & Pen", "Appearance", "Tool Palettes"});
     nav->setCurrentRow(0);
     navLay->addWidget(nav, 1);
 
@@ -291,7 +307,80 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
     drawLay->addStretch();
     stack->addWidget(drawPage);
 
-    // --- Page 2: Appearance ---
+    // --- Page 2: Tablet & Pen ---
+    auto* tabPage = new QWidget();
+    auto* tabLay = new QVBoxLayout(tabPage);
+    tabLay->setContentsMargins(0, 0, 0, 0);
+    tabLay->setSpacing(12);
+    makeHeader("Tablet & Pen", "Configure detected graphics tablet express buttons and stylus barrel buttons.", tabLay);
+
+    auto* statusCard = new QFrame();
+    statusCard->setObjectName("tabletStatusCard");
+    statusCard->setStyleSheet(QString("QFrame#tabletStatusCard { background: %1; border: 1px solid %2; border-radius: 10px; }")
+                                  .arg(fieldBg, border));
+    auto* statusRow = new QHBoxLayout(statusCard);
+    statusRow->setContentsMargins(14, 10, 14, 10);
+    statusRow->setSpacing(10);
+    auto* statusCol = new QVBoxLayout();
+    statusCol->setSpacing(2);
+    tabTitleLbl_ = new QLabel();
+    tabTitleLbl_->setObjectName("tabletTitleLabel");
+    tabTitleLbl_->setStyleSheet("font-size: 14px; font-weight: 700;");
+    tabSubLbl_ = new QLabel();
+    tabSubLbl_->setObjectName("tabletCountsLabel");
+    tabSubLbl_->setStyleSheet(QString("font-size: 12px; color: %1;").arg(muted));
+    statusCol->addWidget(tabTitleLbl_);
+    statusCol->addWidget(tabSubLbl_);
+    auto* refreshTabBtn = new QPushButton("Refresh");
+    refreshTabBtn->setObjectName("tabletRefreshBtn");
+    refreshTabBtn->setFixedWidth(90);
+    statusRow->addLayout(statusCol, 1);
+    statusRow->addWidget(refreshTabBtn);
+    tabLay->addWidget(statusCard);
+
+    tabletControlsBox_ = new QWidget();
+    tabletControlsBox_->setObjectName("tabletControlsBox");
+    auto* tcLay = new QVBoxLayout(tabletControlsBox_);
+    tcLay->setContentsMargins(0, 4, 0, 0);
+    tcLay->setSpacing(10);
+
+    tabletOverrideCheck_ = new QCheckBox("Let Slate control tablet and pen buttons (uncheck to leave control to your tablet driver)");
+    tabletOverrideCheck_->setObjectName("tabletOverrideCheck");
+    tabletOverrideCheck_->setChecked(prefs_.value("tablet_override_enabled", true).toBool());
+    tcLay->addWidget(tabletOverrideCheck_);
+
+    tabletMapBox_ = new QWidget();
+    tabletMapBox_->setObjectName("tabletMappingBox");
+    auto* mapScroll = new QScrollArea();
+    mapScroll->setWidgetResizable(true);
+    mapScroll->setFrameShape(QFrame::NoFrame);
+    mapScroll->setStyleSheet("QScrollArea { background: transparent; border: none; } QWidget#tabletMappingBox { background: transparent; }");
+    tabletMapLay_ = new QVBoxLayout(tabletMapBox_);
+    tabletMapLay_->setContentsMargins(0, 4, 8, 4);
+    tabletMapLay_->setSpacing(10);
+    mapScroll->setWidget(tabletMapBox_);
+    tcLay->addWidget(mapScroll, 1);
+    tabLay->addWidget(tabletControlsBox_, 1);
+
+    penActions_ = prefs_.value("pen_btn_actions", defaultPenButtonActions()).toStringList();
+    penModes_ = prefs_.value("pen_btn_modes", QStringList{"hold", "hold", "hold"}).toStringList();
+    penActivations_ = prefs_.value("pen_btn_activations", QStringList{"nib", "hover", "nib"}).toStringList();
+    padActions_ = prefs_.value("tablet_btn_actions", defaultTabletButtonActions()).toStringList();
+    padModes_ = prefs_.value("tablet_btn_modes", QStringList{}).toStringList();
+
+    populateTabletUi(initialTablet);
+
+    connect(tabletOverrideCheck_, &QCheckBox::toggled, this, [this](bool) {
+        syncTabletMappingEnabled();
+    });
+    connect(refreshTabBtn, &QPushButton::clicked, this, [this]() {
+        commitTabletCombosToLists();
+        populateTabletUi(detectGraphicsTablet());
+    });
+
+    stack->addWidget(tabPage);
+
+    // --- Page 3: Appearance ---
     auto* appPage = new QWidget();
     auto* appLay = new QVBoxLayout(appPage);
     appLay->setContentsMargins(0, 0, 0, 0);
@@ -483,6 +572,13 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
         prefs_["shape_snap"] = shapeSnapCheck->isChecked();
         prefs_["eraser_fade_preview"] = eraserPreviewCheck->isChecked();
         prefs_["auto_select_image"] = autoSelectImgCheck->isChecked();
+        commitTabletCombosToLists();
+        prefs_["tablet_override_enabled"] = tabletOverrideCheck_->isChecked();
+        prefs_["pen_btn_actions"] = penActions_;
+        prefs_["pen_btn_modes"] = penModes_;
+        prefs_["pen_btn_activations"] = penActivations_;
+        prefs_["tablet_btn_actions"] = padActions_;
+        prefs_["tablet_btn_modes"] = padModes_;
         prefs_["theme"] = themeCombo->currentData().toString();
         prefs_["toolbar_pos"] = dockPos->currentData().toString();
         prefs_["cursor_style"] = cursorCombo->currentData().toString();
@@ -507,6 +603,203 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
         delete penPalette;
         delete hlPalette;
     });
+}
+
+static bool isToolActionKey(const QString& key) {
+    for (const auto& d : tabletActionDefs()) {
+        if (d.key == key) return d.isHoldTool;
+    }
+    return false;
+}
+
+static void clearLayoutItems(QLayout* l) {
+    if (!l) return;
+    if (auto* fl = qobject_cast<QFormLayout*>(l)) {
+        while (fl->rowCount() > 0) fl->removeRow(0);
+        return;
+    }
+    while (QLayoutItem* item = l->takeAt(0)) {
+        if (QLayout* sub = item->layout()) {
+            clearLayoutItems(sub);
+            delete sub;
+        } else {
+            if (QWidget* w = item->widget()) {
+                w->hide();
+                w->deleteLater();
+            }
+            delete item;
+        }
+    }
+}
+
+void SlateSettingsDialog::syncTabletMappingEnabled() {
+    if (tabletControlsBox_) tabletControlsBox_->setEnabled(tabletConnected_);
+    if (tabletMapBox_ && tabletOverrideCheck_) {
+        tabletMapBox_->setEnabled(tabletConnected_ && tabletOverrideCheck_->isChecked());
+    }
+}
+
+void SlateSettingsDialog::commitTabletCombosToLists() {
+    for (int i = 0; i < penCombos_.size(); ++i) {
+        while (penActions_.size() <= i) penActions_.append("none");
+        while (penModes_.size() <= i) penModes_.append("hold");
+        while (penActivations_.size() <= i) penActivations_.append("nib");
+        if (penCombos_[i]) penActions_[i] = penCombos_[i]->currentData().toString();
+        if (i < penModeCombos_.size() && penModeCombos_[i]) {
+            penModes_[i] = penModeCombos_[i]->currentData().toString();
+        }
+        if (i < penActCombos_.size() && penActCombos_[i]) {
+            penActivations_[i] = penActCombos_[i]->currentData().toString();
+        }
+    }
+    for (int i = 0; i < padCombos_.size(); ++i) {
+        while (padActions_.size() <= i) padActions_.append("none");
+        while (padModes_.size() <= i) padModes_.append("toggle");
+        if (padCombos_[i]) padActions_[i] = padCombos_[i]->currentData().toString();
+        if (i < padModeCombos_.size() && padModeCombos_[i]) {
+            padModes_[i] = padModeCombos_[i]->currentData().toString();
+        }
+    }
+}
+
+void SlateSettingsDialog::populateTabletUi(const TabletDeviceInfo& tinfo) {
+    if (!tabletMapLay_) return;
+    tabletConnected_ = tinfo.connected;
+    clearLayoutItems(tabletMapLay_);
+    penCombos_.clear();
+    penModeCombos_.clear();
+    penActCombos_.clear();
+    padCombos_.clear();
+    padModeCombos_.clear();
+
+    const QString muted = theme_.textMuted.name();
+    if (tinfo.connected) {
+        tabTitleLbl_->setText(QString("Connected: %1").arg(tinfo.name));
+        tabTitleLbl_->setStyleSheet("font-size: 14px; font-weight: 700; color: #10B981;");
+        tabSubLbl_->setText(QString("Detected %1 tablet %2  ·  %3 pen %4")
+                                .arg(tinfo.tabletButtonCount)
+                                .arg(tinfo.tabletButtonCount == 1 ? "button" : "buttons")
+                                .arg(tinfo.penButtonCount)
+                                .arg(tinfo.penButtonCount == 1 ? "button" : "buttons"));
+    } else {
+        tabTitleLbl_->setText("No graphics tablet detected");
+        tabTitleLbl_->setStyleSheet(QString("font-size: 14px; font-weight: 700; color: %1;").arg(muted));
+        tabSubLbl_->setText("Connect a graphics tablet to activate tablet and pen button customization.");
+    }
+
+    auto makeButtonRow = [&](const QString& curAct, const QString& curMode, const QString& curActivation,
+                             const QString& actObjName, const QString& modeObjName, const QString& activationObjName,
+                             QVector<QComboBox*>& actVec, QVector<QComboBox*>& modeVec,
+                             QVector<QComboBox*>* activationVec) -> QWidget* {
+        auto* rowW = new QWidget();
+        auto* hl = new QHBoxLayout(rowW);
+        hl->setContentsMargins(0, 0, 0, 0);
+        hl->setSpacing(8);
+
+        auto* actCb = new QComboBox();
+        actCb->setObjectName(actObjName);
+        actCb->setStyleSheet("QComboBox { min-width: 145px; }");
+        int selIdx = 0;
+        const auto& defs = tabletActionDefs();
+        for (int i = 0; i < defs.size(); ++i) {
+            actCb->addItem(defs[i].label, defs[i].key);
+            if (defs[i].key == curAct) selIdx = i;
+        }
+        actCb->setCurrentIndex(selIdx);
+
+        auto* modeCb = new QComboBox();
+        modeCb->setObjectName(modeObjName);
+        modeCb->setStyleSheet("QComboBox { min-width: 130px; }");
+        modeCb->addItem("Temporary (Hold)", "hold");
+        modeCb->addItem("Toggle (Press)", "toggle");
+        modeCb->setCurrentIndex(curMode == "toggle" ? 1 : 0);
+        modeCb->setVisible(isToolActionKey(actCb->currentData().toString()));
+
+        QComboBox* activationCb = nullptr;
+        if (activationVec) {
+            activationCb = new QComboBox();
+            activationCb->setObjectName(activationObjName);
+            activationCb->setStyleSheet("QComboBox { min-width: 120px; }");
+            activationCb->addItem("Nib Down Only", "nib");
+            activationCb->addItem("Hover & Nib", "hover");
+            activationCb->setCurrentIndex(curActivation == "hover" ? 1 : 0);
+            activationCb->setVisible(isToolActionKey(actCb->currentData().toString()));
+        }
+
+        connect(actCb, QOverload<int>::of(&QComboBox::currentIndexChanged), modeCb, [actCb, modeCb, activationCb](int) {
+            const bool isTool = isToolActionKey(actCb->currentData().toString());
+            modeCb->setVisible(isTool);
+            if (activationCb) activationCb->setVisible(isTool);
+        });
+
+        hl->addWidget(actCb, 1);
+        hl->addWidget(modeCb);
+        if (activationCb) {
+            hl->addWidget(activationCb);
+            activationVec->append(activationCb);
+        }
+        actVec.append(actCb);
+        modeVec.append(modeCb);
+        return rowW;
+    };
+
+    auto* penHdr = new QLabel("Pen / Stylus Buttons");
+    penHdr->setStyleSheet("font-size: 13px; font-weight: 700; margin-top: 2px;");
+    tabletMapLay_->addWidget(penHdr);
+    const int penCount = tinfo.connected ? tinfo.penButtonCount : 2;
+    if (tinfo.connected && penCount == 0) {
+        auto* noneLbl = new QLabel("No pen buttons reported on this stylus.");
+        noneLbl->setStyleSheet(QString("color: %1; font-size: 12px;").arg(muted));
+        tabletMapLay_->addWidget(noneLbl);
+    } else {
+        auto* penForm = new QFormLayout();
+        penForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        penForm->setHorizontalSpacing(18);
+        penForm->setVerticalSpacing(8);
+        const QStringList defPen = defaultPenButtonActions();
+        for (int i = 0; i < penCount; ++i) {
+            const QString curAct = (i < penActions_.size()) ? penActions_[i] : defPen.value(i, "none");
+            const QString curMode = (i < penModes_.size()) ? penModes_[i] : QStringLiteral("hold");
+            const QString defActMode = (curAct == "pan") ? QStringLiteral("hover") : QStringLiteral("nib");
+            const QString curActivation = (i < penActivations_.size()) ? penActivations_[i] : defActMode;
+            penForm->addRow(QString("Pen Button %1").arg(i + 1),
+                            makeButtonRow(curAct, curMode, curActivation,
+                                          QString("penBtnCombo_%1").arg(i),
+                                          QString("penBtnMode_%1").arg(i),
+                                          QString("penBtnAct_%1").arg(i),
+                                          penCombos_, penModeCombos_, &penActCombos_));
+        }
+        tabletMapLay_->addLayout(penForm);
+    }
+
+    auto* padHdr = new QLabel("Tablet Express Buttons");
+    padHdr->setStyleSheet("font-size: 13px; font-weight: 700; margin-top: 8px;");
+    tabletMapLay_->addWidget(padHdr);
+    const int padCount = tinfo.connected ? tinfo.tabletButtonCount : 4;
+    if (tinfo.connected && padCount == 0) {
+        auto* noneLbl = new QLabel("No express buttons detected on this tablet.");
+        noneLbl->setStyleSheet(QString("color: %1; font-size: 12px;").arg(muted));
+        tabletMapLay_->addWidget(noneLbl);
+    } else {
+        auto* padForm = new QFormLayout();
+        padForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        padForm->setHorizontalSpacing(18);
+        padForm->setVerticalSpacing(8);
+        const QStringList defPad = defaultTabletButtonActions();
+        for (int i = 0; i < padCount; ++i) {
+            const QString curAct = (i < padActions_.size()) ? padActions_[i] : defPad.value(i, "none");
+            const QString curMode = (i < padModes_.size()) ? padModes_[i] : QStringLiteral("toggle");
+            padForm->addRow(QString("Tablet Button %1").arg(i + 1),
+                            makeButtonRow(curAct, curMode, QString(),
+                                          QString("tabletBtnCombo_%1").arg(i),
+                                          QString("tabletBtnMode_%1").arg(i),
+                                          QString(),
+                                          padCombos_, padModeCombos_, nullptr));
+        }
+        tabletMapLay_->addLayout(padForm);
+    }
+    tabletMapLay_->addStretch();
+    syncTabletMappingEnabled();
 }
 
 }  // namespace slate

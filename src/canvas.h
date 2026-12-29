@@ -47,6 +47,7 @@ public:
     void setZoom(double newZoom, const QPointF* anchorScreen = nullptr);
     void resetView();
     void updateToolCursor(bool force = false);
+    void setTemporaryTool(const QString& tempKey);
     void markCursorDirty() { cursorDirty_ = true; }
 
     // Document & layout
@@ -142,6 +143,11 @@ public:
     int laserFadeMs = 650;
     bool eraserFadePreview = true;
     bool autoSelectImage = true;
+    bool tabletOverrideEnabled = true;
+    bool rubberIsPenBtn2 = false;
+    QStringList penBtnActions{"eraser", "pan", "undo"};
+    QStringList penBtnModes{"hold", "hold", "hold"};
+    QStringList penBtnActivations{"nib", "hover", "nib"};
     int noteColorIdx = 0;
     int noteFontSize = 15;
     int textSize = 22;
@@ -156,6 +162,7 @@ signals:
     void boardModified();
     void canvasClicked();
     void temporaryToolChanged(const QString& tempKey);
+    void tabletActionTriggered(const QString& actionKey, bool isToolToggle);
     void pdfPagesChanged(int currentIdx, int totalPages);
     void scrollChanged();
     void imageInserted();
@@ -288,6 +295,10 @@ private:
     bool asyncRunning_ = false;
 
     QString tempTool_;
+    Qt::MouseButtons prevTabletBtns_ = Qt::NoButton;
+    Qt::MouseButtons prevMouseStylusBtns_ = Qt::NoButton;
+    bool prevPhysicalEraser_ = false;
+    bool hoverActivating_ = false;
     bool tabletActive_ = false;
     bool cursorDirty_ = true;
     QPointF hoverWorld_;

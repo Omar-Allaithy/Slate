@@ -1,11 +1,14 @@
 #include "canvas.h"
 #include "models.h"
 #include "settings_dialog.h"
+#include "tablet_detector.h"
 #include "theme.h"
 #include "ui.h"
 
 #include <QApplication>
 #include <QBuffer>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QJsonDocument>
@@ -1009,6 +1012,327 @@ private slots:
         QCOMPARE(win.canvas->currentPageIdx, 1);
         QCOMPARE(win.canvas->pdfPageItems()[1]->pdfPageIndex, 2);
         QVERIFY(win.canvas->offset.y() != yBefore);
+    }
+
+    void testTabletDetectionAndSettingsUi() {
+        // 1. Parse real libwacom XP-Pen Deco 01 V3 format (8 tablet buttons, 2 pen buttons)
+        const QString tabletTxt =
+            "[Device]\n"
+            "Name=XP-Pen Deco 01 V3\n"
+            "DeviceMatch=usb|28bd|0947\n"
+            "Styli=@generic-no-eraser\n"
+            "[Buttons]\n"
+            "Left=A;B;C;D;E;F;G;H\n"
+            "EvdevCodes=BTN_0;BTN_1;BTN_2;BTN_3;BTN_4;BTN_5;BTN_6;BTN_7\n";
+        const QString stylusDb =
+            "[0x0:0xffffd]\n"
+            "Group=generic-no-eraser\n"
+            "Buttons=2\n";
+        TabletDeviceInfo parsed;
+        QVERIFY(parseLibwacomTabletText(tabletTxt, "usb", "28bd", "0947", stylusDb, parsed));
+        QCOMPARE(parsed.name, QString("XP-Pen Deco 01 V3"));
+        QCOMPARE(parsed.tabletButtonCount, 8);
+        QCOMPARE(parsed.penButtonCount, 2);
+
+        // 2. Synthetic sysfs tree detection (4 pad buttons, 2 stylus buttons)
+        QTemporaryDir sysRoot;
+        QVERIFY(sysRoot.isValid());
+        const QString penDev = sysRoot.filePath("event99/device");
+        QVERIFY(QDir().mkpath(penDev + "/id"));
+        QVERIFY(QDir().mkpath(penDev + "/capabilities"));
+        auto writeSys = [](const QString& p, const QString& val) {
+            QFile f(p);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(val.toUtf8());
+        };
+        writeSys(penDev + "/name", "Mock Tablet Pen");
+        writeSys(penDev + "/id/vendor", "1234\n");
+        writeSys(penDev + "/id/product", "5678\n");
+        writeSys(penDev + "/id/bustype", "0003\n");
+        writeSys(penDev + "/capabilities/key", "1801 f 0 0 0 0\n");
+
+        const TabletDeviceInfo sysDetected = detectGraphicsTablet(sysRoot.path(), "/nonexistent-libwacom");
+        QVERIFY(sysDetected.connected);
+        QCOMPARE(sysDetected.name, QString("Mock Tablet"));
+        QCOMPARE(sysDetected.penButtonCount, 2);
+        QCOMPARE(sysDetected.tabletButtonCount, 4);
+
+        // 2b. Empty/unplugged sysfs root MUST report disconnected (ignore Wayland virtual stylus)
+        QTemporaryDir unpluggedSysRoot;
+        QVERIFY(unpluggedSysRoot.isValid());
+        const TabletDeviceInfo unpluggedInfo = detectGraphicsTablet(unpluggedSysRoot.path(), "/nonexistent-libwacom");
+        QVERIFY(!unpluggedInfo.connected);
+        QCOMPARE(unpluggedInfo.penButtonCount, 0);
+        QCOMPARE(unpluggedInfo.tabletButtonCount, 0);
+
+        // 3. Settings UI when NO tablet is connected -> controls box is GRAYED OUT (disabled)
+        SlateMainWindow win;
+        {
+            TabletDeviceInfo disconnected;
+            disconnected.connected = false;
+            SlateSettingsDialog dlg(win.prefs, win.theme, disconnected, &win);
+            auto* ctrlBox = dlg.findChild<QWidget*>("tabletControlsBox");
+            auto* titleLbl = dlg.findChild<QLabel*>("tabletTitleLabel");
+            QVERIFY(ctrlBox != nullptr && titleLbl != nullptr);
+            QVERIFY2(!ctrlBox->isEnabled(), "Tablet controls must be grayed out when no tablet is connected");
+            QVERIFY(titleLbl->text().contains("No graphics tablet"));
+        }
+
+        // 4. Settings UI when tablet IS connected (8 tablet btns, 2 pen btns) -> active, toggles driver passthrough, saves mappings
+        {
+            TabletDeviceInfo connected;
+            connected.connected = true;
+            connected.name = "XP-Pen Deco 01 V3";
+            connected.tabletButtonCount = 8;
+            connected.penButtonCount = 2;
+
+            SlateSettingsDialog dlg(win.prefs, win.theme, connected, &win);
+            auto* ctrlBox = dlg.findChild<QWidget*>("tabletControlsBox");
+            auto* mapBox = dlg.findChild<QWidget*>("tabletMappingBox");
+            auto* overrideChk = dlg.findChild<QCheckBox*>("tabletOverrideCheck");
+            auto* countsLbl = dlg.findChild<QLabel*>("tabletCountsLabel");
+            QVERIFY(ctrlBox && mapBox && overrideChk && countsLbl);
+            QVERIFY(ctrlBox->isEnabled());
+            QVERIFY(countsLbl->text().contains("8 tablet buttons"));
+            QVERIFY(countsLbl->text().contains("2 pen buttons"));
+
+            // Verify exact button combo counts (2 pen + 8 tablet)
+            QVERIFY(dlg.findChild<QComboBox*>("penBtnCombo_0") != nullptr);
+            QVERIFY(dlg.findChild<QComboBox*>("penBtnCombo_1") != nullptr);
+            QVERIFY(dlg.findChild<QComboBox*>("penBtnCombo_2") == nullptr);
+            for (int i = 0; i < 8; ++i) {
+                QVERIFY(dlg.findChild<QComboBox*>(QString("tabletBtnCombo_%1").arg(i)) != nullptr);
+            }
+            QVERIFY(dlg.findChild<QComboBox*>("tabletBtnCombo_8") == nullptr);
+
+            // Turning app control OFF grays out mapping dropdowns (leaves to driver)
+            overrideChk->setChecked(false);
+            QVERIFY(!mapBox->isEnabled());
+            overrideChk->setChecked(true);
+            QVERIFY(mapBox->isEnabled());
+
+            // Refresh button must never crash even when clicked repeatedly
+            auto* refreshBtn = dlg.findChild<QPushButton*>("tabletRefreshBtn");
+            QVERIFY(refreshBtn != nullptr);
+            refreshBtn->click();
+            refreshBtn->click();
+
+            // Customize Pen Button 1 -> highlighter (Toggle mode), Tablet Button 1 -> toggle_zen (mode hidden)
+            auto* pb0 = dlg.findChild<QComboBox*>("penBtnCombo_0");
+            auto* pm0 = dlg.findChild<QComboBox*>("penBtnMode_0");
+            auto* pa0 = dlg.findChild<QComboBox*>("penBtnAct_0");
+            auto* pm1 = dlg.findChild<QComboBox*>("penBtnMode_1");
+            auto* pa1 = dlg.findChild<QComboBox*>("penBtnAct_1");
+            auto* tb0 = dlg.findChild<QComboBox*>("tabletBtnCombo_0");
+            auto* tm0 = dlg.findChild<QComboBox*>("tabletBtnMode_0");
+            QVERIFY(pb0 && pm0 && pa0 && pm1 && pa1 && tb0 && tm0);
+
+            pb0->setCurrentIndex(pb0->findData("highlighter"));
+            QVERIFY(!pm0->isHidden());
+            QVERIFY(!pa0->isHidden());
+            pm0->setCurrentIndex(pm0->findData("toggle"));
+            pa0->setCurrentIndex(pa0->findData("hover"));
+
+            auto* pb1 = dlg.findChild<QComboBox*>("penBtnCombo_1");
+            QVERIFY(pb1 != nullptr);
+            pb1->setCurrentIndex(pb1->findData("undo"));
+            QVERIFY(pm1->isHidden());
+            QVERIFY(pa1->isHidden());
+
+            tb0->setCurrentIndex(tb0->findData("eraser"));
+            QVERIFY(!tm0->isHidden());
+            tb0->setCurrentIndex(tb0->findData("toggle_zen"));
+            QVERIFY(tm0->isHidden());
+
+            for (auto* b : dlg.findChildren<QPushButton*>()) {
+                if (b->text() == "Apply") { b->click(); break; }
+            }
+            const QVariantMap res = dlg.resultPrefs();
+            QCOMPARE(res.value("tablet_override_enabled").toBool(), true);
+            QCOMPARE(res.value("pen_btn_actions").toStringList().value(0), QString("highlighter"));
+            QCOMPARE(res.value("pen_btn_modes").toStringList().value(0), QString("toggle"));
+            QCOMPARE(res.value("pen_btn_activations").toStringList().value(0), QString("hover"));
+            QCOMPARE(res.value("tablet_btn_actions").toStringList().value(0), QString("toggle_zen"));
+        }
+
+        // 5. Runtime canvas tablet button remapping (hold & toggle, QTabletEvent & stylus QMouseEvent) vs driver passthrough
+        SlateCanvas canvas(darkTheme());
+        canvas.resize(800, 600);
+        canvas.tabletOverrideEnabled = true;
+        canvas.penBtnActions = {"eraser", "pan"};
+        canvas.penBtnModes = {"hold", "hold"};
+
+        // Add a stroke at (200, 200) to verify hover + barrel button NEVER erases without nib contact!
+        auto testStroke = std::make_shared<BoardItem>();
+        testStroke->id = "hover_guard_stroke";
+        testStroke->kind = BoardItem::Kind::Stroke;
+        testStroke->color = "#FFFFFF";
+        testStroke->width = 4.0;
+        testStroke->points = {{190, 200, 0.5}, {210, 200, 0.5}};
+        testStroke->invalidateGeometry();
+        canvas.items.append(testStroke);
+        const QPointF sp(200, 200);
+        const QPointF wp = canvas.screenToWorld(sp);
+        testStroke->points = {{wp.x() - 10, wp.y(), 0.5}, {wp.x() + 10, wp.y(), 0.5}};
+        testStroke->invalidateGeometry();
+
+        QSignalSpy tempSpy(&canvas, &SlateCanvas::temporaryToolChanged);
+        QSignalSpy actSpy(&canvas, &SlateCanvas::tabletActionTriggered);
+
+        QPointingDevice stylusDev("TestStylus", 1, QInputDevice::DeviceType::Stylus,
+                                  QPointingDevice::PointerType::Pen,
+                                  QInputDevice::Capability::Position | QInputDevice::Capability::Pressure,
+                                  1, 3);
+        QPointingDevice eraserDev("TestStylusEraser", 2, QInputDevice::DeviceType::Stylus,
+                                  QPointingDevice::PointerType::Eraser,
+                                  QInputDevice::Capability::Position | QInputDevice::Capability::Pressure,
+                                  1, 3);
+
+        auto sendTab = [&](QEvent::Type type, Qt::MouseButtons btns, double pressure = 0.5,
+                           QPointingDevice* dev = nullptr, QPointF pos = QPointF(200, 200)) {
+            QTabletEvent ev(type, dev ? dev : &stylusDev, pos, pos,
+                            pressure, 0, 0, 0.0, 0.0, 0.0, Qt::NoModifier, Qt::NoButton, btns);
+            QCoreApplication::sendEvent(&canvas, &ev);
+        };
+
+        auto sendStylusMouse = [&](QEvent::Type type, Qt::MouseButton btn, Qt::MouseButtons btns,
+                                   QPointF pos = QPointF(200, 200)) {
+            QMouseEvent ev(type, pos, pos, btn, btns, Qt::NoModifier, &stylusDev);
+            QCoreApplication::sendEvent(&canvas, &ev);
+        };
+
+        // Hovering with Pen Button 1 (MiddleButton, eraser hold) via QEvent::TabletPress with pressure==0.0 MUST NOT erase!
+        sendTab(QEvent::TabletPress, Qt::MiddleButton, 0.0, &stylusDev, QPointF(200, 200));
+        QCOMPARE(tempSpy.last().at(0).toString(), QString("eraser"));
+        sendTab(QEvent::TabletMove, Qt::MiddleButton, 0.0, &stylusDev, QPointF(205, 200));
+        QCOMPARE(canvas.items.size(), 1);  // Still intact while hovering!
+        sendTab(QEvent::TabletRelease, Qt::NoButton, 0.0, &stylusDev, QPointF(205, 200));
+        QCOMPARE(tempSpy.last().at(0).toString(), QString());
+
+        // Hovering with Pen Button 1 (MiddleButton, eraser hold) via stylus QMouseEvent MUST NOT erase!
+        sendStylusMouse(QEvent::MouseButtonPress, Qt::MiddleButton, Qt::MiddleButton);
+        QCOMPARE(tempSpy.last().at(0).toString(), QString("eraser"));
+        sendStylusMouse(QEvent::MouseMove, Qt::NoButton, Qt::MiddleButton, QPointF(205, 200));
+        QCOMPARE(canvas.items.size(), 1);  // Still intact while hovering!
+        // Now nib touches down (LeftButton) -> erases!
+        sendStylusMouse(QEvent::MouseButtonPress, Qt::LeftButton, Qt::LeftButton | Qt::MiddleButton);
+        sendStylusMouse(QEvent::MouseButtonRelease, Qt::LeftButton, Qt::MiddleButton);
+        QCOMPARE(canvas.items.size(), 0);  // Erased only when nib touched!
+        sendStylusMouse(QEvent::MouseButtonRelease, Qt::MiddleButton, Qt::NoButton);
+        QCOMPARE(tempSpy.last().at(0).toString(), QString());
+
+        // Pen Button 2 (RightButton, pan hold) with "nib" activation even if PointerType::Eraser is reported by driver -> pans on nib down, NOT eraser!
+        canvas.penBtnActivations = {"nib", "nib"};
+        const QPointF offsetBefore = canvas.offset;
+        sendTab(QEvent::TabletMove, Qt::RightButton, 0.0, &eraserDev, QPointF(200, 200));
+        QCOMPARE(tempSpy.last().at(0).toString(), QString("pan"));
+        sendTab(QEvent::TabletMove, Qt::RightButton, 0.0, &eraserDev, QPointF(250, 220));
+        QCOMPARE(canvas.offset, offsetBefore);  // Hovering does NOT pan!
+        // Now nib touches down & moves -> pans!
+        sendTab(QEvent::TabletPress, Qt::LeftButton | Qt::RightButton, 0.5, &eraserDev, QPointF(200, 200));
+        sendTab(QEvent::TabletMove, Qt::LeftButton | Qt::RightButton, 0.5, &eraserDev, QPointF(240, 230));
+        QVERIFY(canvas.offset != offsetBefore);
+        sendTab(QEvent::TabletRelease, Qt::NoButton, 0.0, &eraserDev, QPointF(240, 230));
+        QCOMPARE(tempSpy.last().at(0).toString(), QString());
+
+        // XP-Pen Pen Button 2 (rubberIsPenBtn2=true): PointerType::Eraser with Qt::NoButton maps to penBtnActions[1] ("pan"), NOT eraser!
+        // With penBtnActivations[1] == "hover", hovering IMMEDIATELY pans without nib contact!
+        canvas.rubberIsPenBtn2 = true;
+        canvas.penBtnActivations = {"nib", "hover"};
+        const QPointF offsetBefore2 = canvas.offset;
+        sendTab(QEvent::TabletMove, Qt::NoButton, 0.0, &eraserDev, QPointF(200, 200));
+        QCOMPARE(tempSpy.last().at(0).toString(), QString("pan"));
+        sendTab(QEvent::TabletMove, Qt::NoButton, 0.0, &eraserDev, QPointF(230, 225));
+        QVERIFY(canvas.offset != offsetBefore2);  // Hover & Nib pans immediately while hovering!
+        sendTab(QEvent::TabletRelease, Qt::NoButton, 0.0, &eraserDev, QPointF(230, 225));
+        QCOMPARE(tempSpy.last().at(0).toString(), QString());
+
+        // With penBtnActivations[1] == "nib" (Nib Down Only), hovering does NOT pan; nib down DOES pan!
+        canvas.penBtnActivations = {"nib", "nib"};
+        const QPointF offsetBefore3 = canvas.offset;
+        sendTab(QEvent::TabletMove, Qt::NoButton, 0.0, &eraserDev, QPointF(200, 200));
+        QCOMPARE(tempSpy.last().at(0).toString(), QString("pan"));
+        sendTab(QEvent::TabletMove, Qt::NoButton, 0.0, &eraserDev, QPointF(250, 220));
+        QCOMPARE(canvas.offset, offsetBefore3);  // Nib Down Only: hovering does NOT pan!
+        sendTab(QEvent::TabletPress, Qt::LeftButton, 0.5, &eraserDev, QPointF(200, 200));
+        sendTab(QEvent::TabletMove, Qt::LeftButton, 0.5, &eraserDev, QPointF(230, 225));
+        QVERIFY(canvas.offset != offsetBefore3);
+        sendTab(QEvent::TabletRelease, Qt::NoButton, 0.0, &eraserDev, QPointF(230, 225));
+        QCOMPARE(tempSpy.last().at(0).toString(), QString());
+        canvas.rubberIsPenBtn2 = false;
+
+        // Toggle mode test on Pen Button 2
+        canvas.penBtnActions = {"highlighter", "eraser"};
+        canvas.penBtnModes = {"hold", "toggle"};
+        sendTab(QEvent::TabletPress, Qt::LeftButton | Qt::RightButton);
+        QCOMPARE(actSpy.count(), 1);
+        QCOMPARE(actSpy.at(0).at(0).toString(), QString("eraser"));
+        QCOMPARE(actSpy.at(0).at(1).toBool(), true);
+        sendTab(QEvent::TabletRelease, Qt::NoButton);
+
+        // Stylus QMouseEvent toggle fallback
+        tempSpy.clear();
+        actSpy.clear();
+        sendStylusMouse(QEvent::MouseButtonPress, Qt::MiddleButton, Qt::MiddleButton);
+        QCOMPARE(tempSpy.last().at(0).toString(), QString("highlighter"));
+        sendStylusMouse(QEvent::MouseButtonRelease, Qt::MiddleButton, Qt::NoButton);
+        QCOMPARE(tempSpy.last().at(0).toString(), QString());
+
+        sendStylusMouse(QEvent::MouseButtonPress, Qt::RightButton, Qt::RightButton);
+        QCOMPARE(actSpy.count(), 1);
+        QCOMPARE(actSpy.at(0).at(0).toString(), QString("eraser"));
+        QCOMPARE(actSpy.at(0).at(1).toBool(), true);
+        sendStylusMouse(QEvent::MouseButtonRelease, Qt::RightButton, Qt::NoButton);
+
+        // Instant action ("undo") on Pen Button 2
+        canvas.penBtnActions = {"highlighter", "undo"};
+        actSpy.clear();
+        sendTab(QEvent::TabletPress, Qt::LeftButton | Qt::RightButton);
+        QCOMPARE(actSpy.count(), 1);
+        QCOMPARE(actSpy.at(0).at(0).toString(), QString("undo"));
+        QCOMPARE(actSpy.at(0).at(1).toBool(), false);
+        sendTab(QEvent::TabletRelease, Qt::NoButton);
+
+        // Turn OFF Slate control -> leave to driver! Right/Middle buttons no longer trigger Slate overrides
+        canvas.tabletOverrideEnabled = false;
+        tempSpy.clear();
+        actSpy.clear();
+        sendTab(QEvent::TabletPress, Qt::LeftButton | Qt::RightButton);
+        sendTab(QEvent::TabletRelease, Qt::NoButton);
+        sendTab(QEvent::TabletPress, Qt::LeftButton | Qt::MiddleButton);
+        sendTab(QEvent::TabletRelease, Qt::NoButton);
+        sendStylusMouse(QEvent::MouseButtonPress, Qt::MiddleButton, Qt::MiddleButton);
+        sendStylusMouse(QEvent::MouseButtonRelease, Qt::MiddleButton, Qt::NoButton);
+        QCOMPARE(tempSpy.count(), 0);
+        QCOMPARE(actSpy.count(), 0);
+
+        // 6. Cycle Tool Color action cycles pen palette, highlighter palette, and note color, and ignores eraser
+        {
+            SlateMainWindow w2;
+            w2.selectTool("pen", false);
+            const QStringList penPal = w2.prefs.value("pen_palette").toStringList();
+            if (penPal.size() >= 2) {
+                w2.canvas->strokeColor = penPal[0];
+                emit w2.canvas->tabletActionTriggered("cycle_color", false);
+                QCOMPARE(w2.canvas->strokeColor.toLower(), penPal[1].toLower());
+            }
+            w2.selectTool("highlighter", false);
+            const QStringList hlPal = w2.prefs.value("highlighter_palette").toStringList();
+            if (hlPal.size() >= 2) {
+                w2.canvas->highlighterColor = hlPal[0];
+                emit w2.canvas->tabletActionTriggered("cycle_color", false);
+                QCOMPARE(w2.canvas->highlighterColor.toLower(), hlPal[1].toLower());
+            }
+            w2.selectTool("note", false);
+            w2.canvas->noteColorIdx = 0;
+            emit w2.canvas->tabletActionTriggered("cycle_color", false);
+            QCOMPARE(w2.canvas->noteColorIdx, 1);
+
+            const QString penColorBefore = w2.canvas->strokeColor;
+            w2.selectTool("eraser", false);
+            emit w2.canvas->tabletActionTriggered("cycle_color", false);
+            QCOMPARE(w2.canvas->strokeColor, penColorBefore);
+        }
     }
 };
 

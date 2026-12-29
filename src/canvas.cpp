@@ -1,4 +1,5 @@
 #include "canvas.h"
+#include "tablet_detector.h"
 
 #include <QApplication>
 #include <QBuffer>
@@ -183,6 +184,15 @@ QRectF SlateCanvas::visibleWorldRect() const {
     const QPointF tl = screenToWorld(QPointF(0, 0));
     const QPointF br = screenToWorld(QPointF(width(), height()));
     return QRectF(tl, br).normalized();
+}
+
+void SlateCanvas::setTemporaryTool(const QString& tempKey) {
+    if (tempKey == tempTool_) return;
+    tempTool_ = tempKey;
+    showEraserCursor_ = (effectiveTool() == "eraser");
+    updateToolCursor(true);
+    emit temporaryToolChanged(tempTool_);
+    update();
 }
 
 void SlateCanvas::updateToolCursor(bool force) {
@@ -3040,10 +3050,86 @@ bool SlateCanvas::eventFilter(QObject* obj, QEvent* event) {
 
 void SlateCanvas::tabletEvent(QTabletEvent* event) {
     const Qt::MouseButtons btns = event->buttons();
-    const bool middleHeld = btns.testFlag(Qt::MiddleButton);
-    const bool eraserTip = !middleHeld && ((event->pointerType() == QPointingDevice::PointerType::Eraser) ||
-                                           btns.testFlag(Qt::RightButton));
-    const QString nextTemp = middleHeld ? "pan" : (eraserTip ? "eraser" : "");
+    const bool physicalEraser = (event->pointerType() == QPointingDevice::PointerType::Eraser);
+
+    auto isToolAction = [](const QString& act) {
+        return act == "eraser" || act == "pan" || act == "select" ||
+               act == "pen" || act == "highlighter" || act == "laser";
+    };
+
+    QString nextTemp;
+    bool mappedPan = false;
+    bool mappedEraser = false;
+    bool anyMappedBtnDown = false;
+    bool hoverActivate = false;
+
+    if (tabletOverrideEnabled) {
+        const struct {
+            Qt::MouseButton flag;
+            int idx;
+            QString fallback;
+        } btnMap[] = {
+            {Qt::MiddleButton, 0, QStringLiteral("eraser")},
+            {Qt::RightButton, 1, QStringLiteral("pan")},
+            {Qt::BackButton, 2, QStringLiteral("undo")},
+        };
+        for (const auto& entry : btnMap) {
+            const bool nowDown = btns.testFlag(entry.flag);
+            const bool wasDown = prevTabletBtns_.testFlag(entry.flag);
+            const QString act = (entry.idx < penBtnActions.size()) ? penBtnActions[entry.idx] : entry.fallback;
+            const QString mode = (entry.idx < penBtnModes.size()) ? penBtnModes[entry.idx] : QStringLiteral("hold");
+            if (act.isEmpty() || act == "none") continue;
+            if (nowDown) anyMappedBtnDown = true;
+
+            if (isToolAction(act)) {
+                if (mode == "toggle") {
+                    if (nowDown && !wasDown) emit tabletActionTriggered(act, true);
+                } else if (nowDown && nextTemp.isEmpty()) {
+                    nextTemp = act;
+                    mappedPan = (act == "pan");
+                    mappedEraser = (act == "eraser");
+                    const QString defAct = (act == "pan") ? QStringLiteral("hover") : QStringLiteral("nib");
+                    const QString activation = (entry.idx < penBtnActivations.size()) ? penBtnActivations[entry.idx] : defAct;
+                    hoverActivate = (activation == "hover");
+                }
+            } else if (nowDown && !wasDown) {
+                emit tabletActionTriggered(act, false);
+            }
+        }
+    }
+
+    const bool nowPhysicalEraser = (physicalEraser && !anyMappedBtnDown && event->type() != QEvent::TabletRelease);
+    const bool wasPhysicalEraser = prevPhysicalEraser_;
+    prevPhysicalEraser_ = nowPhysicalEraser;
+
+    if (nowPhysicalEraser) {
+        if (tabletOverrideEnabled && rubberIsPenBtn2) {
+            const QString act = (1 < penBtnActions.size()) ? penBtnActions[1] : QStringLiteral("pan");
+            const QString mode = (1 < penBtnModes.size()) ? penBtnModes[1] : QStringLiteral("hold");
+            if (!act.isEmpty() && act != "none") {
+                if (isToolAction(act)) {
+                    if (mode == "toggle") {
+                        if (!wasPhysicalEraser) emit tabletActionTriggered(act, true);
+                    } else if (nextTemp.isEmpty()) {
+                        nextTemp = act;
+                        mappedPan = (act == "pan");
+                        mappedEraser = (act == "eraser");
+                        const QString defAct = (act == "pan") ? QStringLiteral("hover") : QStringLiteral("nib");
+                        const QString activation = (1 < penBtnActivations.size()) ? penBtnActivations[1] : defAct;
+                        hoverActivate = (activation == "hover");
+                    }
+                } else if (!wasPhysicalEraser) {
+                    emit tabletActionTriggered(act, false);
+                }
+            }
+        } else {
+            nextTemp = "eraser";
+            mappedEraser = true;
+            mappedPan = false;
+        }
+    }
+    prevTabletBtns_ = btns;
+
     if (nextTemp != tempTool_) {
         tempTool_ = nextTemp;
         updateToolCursor(true);
@@ -3053,41 +3139,191 @@ void SlateCanvas::tabletEvent(QTabletEvent* event) {
     }
 
     const QPointF sp = event->position();
+    const bool nibDown = (event->pressure() > 0.0) || btns.testFlag(Qt::LeftButton);
     const double pr = std::clamp(event->pressure(), 0.15, 1.0);
     showEraserCursor_ = (effectiveTool() == "eraser");
     if (showEraserCursor_) hoverWorld_ = screenToWorld(sp);
 
+    if (hoverActivating_ && (!hoverActivate || nextTemp.isEmpty())) {
+        hoverActivating_ = false;
+        if (!tabletActive_) handleRelease(sp);
+    }
+
     if (event->type() == QEvent::TabletPress) {
+        if (!nibDown) {
+            if (hoverActivate && !nextTemp.isEmpty()) {
+                hoverActivating_ = true;
+                const bool panActive = mappedPan || (effectiveTool() == "pan");
+                const bool eraserActive = mappedEraser || (effectiveTool() == "eraser");
+                handlePress(sp, panActive ? Qt::MiddleButton : Qt::LeftButton, event->modifiers(), pr, eraserActive);
+            } else {
+                update();
+            }
+            event->accept();
+            return;
+        }
         tabletActive_ = true;
-        handlePress(sp, middleHeld ? Qt::MiddleButton : Qt::LeftButton, event->modifiers(), pr, eraserTip);
+        const bool panActive = mappedPan || (effectiveTool() == "pan");
+        const bool eraserActive = mappedEraser || (effectiveTool() == "eraser");
+        handlePress(sp, panActive ? Qt::MiddleButton : Qt::LeftButton, event->modifiers(), pr, eraserActive);
         event->accept();
     } else if (event->type() == QEvent::TabletMove) {
-        handleMove(sp, btns, event->modifiers(), pr, eraserTip);
+        if (!tabletActive_ && hoverActivate && !nextTemp.isEmpty() && !hoverActivating_) {
+            hoverActivating_ = true;
+            const bool panActive = mappedPan || (effectiveTool() == "pan");
+            const bool eraserActive = mappedEraser || (effectiveTool() == "eraser");
+            handlePress(sp, panActive ? Qt::MiddleButton : Qt::LeftButton, event->modifiers(), pr, eraserActive);
+        }
+        const bool activeDrag = (tabletActive_ && nibDown) || hoverActivating_;
+        const Qt::MouseButtons moveBtns = activeDrag ? Qt::LeftButton : Qt::NoButton;
+        const bool eraserActive = activeDrag && (mappedEraser || (effectiveTool() == "eraser"));
+        handleMove(sp, moveBtns, event->modifiers(), pr, eraserActive);
         event->accept();
     } else if (event->type() == QEvent::TabletRelease) {
-        tabletActive_ = false;
-        handleRelease(sp);
+        if (tabletActive_ || hoverActivating_) {
+            tabletActive_ = false;
+            hoverActivating_ = false;
+            handleRelease(sp);
+        } else {
+            update();
+        }
         event->accept();
     } else {
         event->ignore();
     }
 }
 
+static bool isStylusMouseEvent(const QMouseEvent* event) {
+    if (!event) return false;
+    if (event->source() != Qt::MouseEventNotSynthesized) return true;
+    const auto* dev = event->pointingDevice();
+    return dev && (dev->type() == QInputDevice::DeviceType::Stylus ||
+                   dev->type() == QInputDevice::DeviceType::Puck);
+}
+
 void SlateCanvas::mousePressEvent(QMouseEvent* event) {
     if (tabletActive_) return;
     if (cursorDirty_) updateToolCursor(true);
-    handlePress(event->position(), event->buttons(), event->modifiers(), 0.7, false);
+    Qt::MouseButtons btns = event->buttons();
+    bool mappedEraser = false;
+
+    if (tabletOverrideEnabled && isStylusMouseEvent(event)) {
+        auto isToolAction = [](const QString& act) {
+            return act == "eraser" || act == "pan" || act == "select" ||
+                   act == "pen" || act == "highlighter" || act == "laser";
+        };
+        const struct {
+            Qt::MouseButton flag;
+            int idx;
+            QString fallback;
+        } btnMap[] = {
+            {Qt::MiddleButton, 0, QStringLiteral("eraser")},
+            {Qt::RightButton, 1, QStringLiteral("pan")},
+            {Qt::BackButton, 2, QStringLiteral("undo")},
+        };
+        QString nextTemp;
+        bool mappedPan = false;
+        bool hoverActivate = false;
+        for (const auto& entry : btnMap) {
+            const bool nowDown = btns.testFlag(entry.flag);
+            const bool wasDown = prevMouseStylusBtns_.testFlag(entry.flag);
+            const QString act = (entry.idx < penBtnActions.size()) ? penBtnActions[entry.idx] : entry.fallback;
+            const QString mode = (entry.idx < penBtnModes.size()) ? penBtnModes[entry.idx] : QStringLiteral("hold");
+            if (act.isEmpty() || act == "none") continue;
+            if (isToolAction(act)) {
+                if (mode == "toggle") {
+                    if (nowDown && !wasDown) emit tabletActionTriggered(act, true);
+                } else if (nowDown && nextTemp.isEmpty()) {
+                    nextTemp = act;
+                    mappedEraser = (act == "eraser");
+                    mappedPan = (act == "pan");
+                    const QString defAct = (act == "pan") ? QStringLiteral("hover") : QStringLiteral("nib");
+                    const QString activation = (entry.idx < penBtnActivations.size()) ? penBtnActivations[entry.idx] : defAct;
+                    hoverActivate = (activation == "hover");
+                }
+            } else if (nowDown && !wasDown) {
+                emit tabletActionTriggered(act, false);
+            }
+        }
+        prevMouseStylusBtns_ = event->buttons();
+        setTemporaryTool(nextTemp);
+
+        if (event->button() != Qt::LeftButton) {
+            if (hoverActivate && !nextTemp.isEmpty()) {
+                hoverActivating_ = true;
+                handlePress(event->position(), (mappedPan || effectiveTool() == "pan") ? Qt::MiddleButton : Qt::LeftButton,
+                            event->modifiers(), 0.7, mappedEraser || effectiveTool() == "eraser");
+                event->accept();
+                return;
+            }
+            hoverWorld_ = screenToWorld(event->position());
+            showEraserCursor_ = (effectiveTool() == "eraser");
+            update();
+            event->accept();
+            return;
+        }
+        btns = (mappedPan || effectiveTool() == "pan") ? Qt::MiddleButton : Qt::LeftButton;
+        mappedEraser = mappedEraser || (effectiveTool() == "eraser");
+    }
+    handlePress(event->position(), btns, event->modifiers(), 0.7, mappedEraser);
 }
 
 void SlateCanvas::mouseMoveEvent(QMouseEvent* event) {
     if (tabletActive_) return;
     if (cursorDirty_) updateToolCursor(true);
-    showEraserCursor_ = (effectiveTool() == "eraser");
-    handleMove(event->position(), event->buttons(), event->modifiers(), 0.7, false);
+    const bool mappedEraser = (effectiveTool() == "eraser");
+    showEraserCursor_ = mappedEraser;
+    Qt::MouseButtons moveBtns = event->buttons();
+    if (tabletOverrideEnabled && isStylusMouseEvent(event)) {
+        moveBtns = (event->buttons().testFlag(Qt::LeftButton) || hoverActivating_) ? Qt::LeftButton : Qt::NoButton;
+    }
+    handleMove(event->position(), moveBtns, event->modifiers(), 0.7, mappedEraser && moveBtns.testFlag(Qt::LeftButton));
 }
 
 void SlateCanvas::mouseReleaseEvent(QMouseEvent* event) {
     if (tabletActive_) return;
+    const bool stylusOverride = tabletOverrideEnabled && isStylusMouseEvent(event);
+    if (!prevMouseStylusBtns_.testFlag(Qt::NoButton) || event->buttons() == Qt::NoButton) {
+        prevMouseStylusBtns_ = event->buttons();
+        if (stylusOverride) {
+            QString nextTemp;
+            const struct {
+                Qt::MouseButton flag;
+                int idx;
+                QString fallback;
+            } btnMap[] = {
+                {Qt::MiddleButton, 0, QStringLiteral("eraser")},
+                {Qt::RightButton, 1, QStringLiteral("pan")},
+                {Qt::BackButton, 2, QStringLiteral("undo")},
+            };
+            for (const auto& entry : btnMap) {
+                if (!event->buttons().testFlag(entry.flag)) continue;
+                const QString act = (entry.idx < penBtnActions.size()) ? penBtnActions[entry.idx] : entry.fallback;
+                const QString mode = (entry.idx < penBtnModes.size()) ? penBtnModes[entry.idx] : QStringLiteral("hold");
+                if (mode != "toggle" && (act == "eraser" || act == "pan" || act == "select" ||
+                                         act == "pen" || act == "highlighter" || act == "laser")) {
+                    nextTemp = act;
+                    break;
+                }
+            }
+            setTemporaryTool(nextTemp);
+        } else if (event->buttons() == Qt::NoButton && !tempTool_.isEmpty()) {
+            setTemporaryTool(QString());
+        }
+    }
+    if (stylusOverride && event->button() != Qt::LeftButton) {
+        if (hoverActivating_) {
+            hoverActivating_ = false;
+            handleRelease(event->position());
+            event->accept();
+            return;
+        }
+        showEraserCursor_ = (effectiveTool() == "eraser");
+        update();
+        event->accept();
+        return;
+    }
+    hoverActivating_ = false;
     handleRelease(event->position());
 }
 
