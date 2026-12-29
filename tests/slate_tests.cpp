@@ -1431,6 +1431,156 @@ private slots:
             }
         }
     }
+
+    void testShapeToolDropdownSharpRectAndCoordAxes() {
+        SlateMainWindow win;
+        win.show();
+        QCoreApplication::processEvents();
+
+        // 1. Unified Shape tool on toolbar, no separate rect/ellipse/triangle buttons
+        bool hasShapeBtn = false, hasRectBtn = false, hasEllipseBtn = false, hasTriBtn = false;
+        for (auto* tb : win.findChildren<QToolButton*>()) {
+            const QString tip = tb->toolTip();
+            if (tip == "Shapes (R)") hasShapeBtn = true;
+            if (tip == "Rectangle (R)") hasRectBtn = true;
+            if (tip == "Ellipse (O)") hasEllipseBtn = true;
+            if (tip == "Triangle") hasTriBtn = true;
+        }
+        QVERIFY(hasShapeBtn);
+        QVERIFY(!hasRectBtn);
+        QVERIFY(!hasEllipseBtn);
+        QVERIFY(!hasTriBtn);
+
+        // 2. Open Shape tool dropdown and verify all 8 shape pickers exist
+        win.selectTool("shape", false);
+        win.selectTool("shape", true);  // toggles dropdown open
+        QCoreApplication::processEvents();
+        const QStringList expectedShapes = {"rect", "ellipse", "triangle", "diamond", "line", "arrow", "coord2d", "coord3d"};
+        for (const QString& sk : expectedShapes) {
+            QVERIFY2(win.findChild<QToolButton*>(QString("shapePick_%1").arg(sk)) != nullptr,
+                     qPrintable("Missing shape picker: " + sk));
+        }
+
+        // 3. Selecting coord3d remembers shape across tool switches
+        auto* btn3d = win.findChild<QToolButton*>("shapePick_coord3d");
+        QVERIFY(btn3d != nullptr);
+        btn3d->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(win.canvas->shapeType, QString("coord3d"));
+        win.selectTool("pen", false);
+        QCOMPARE(win.canvas->tool, QString("pen"));
+        win.selectTool("shape", false);
+        QCOMPARE(win.canvas->shapeType, QString("coord3d"));
+
+        // 4. cycle_color on Shape tool cycles the remembered shape, NOT strokeColor!
+        const QString colorBefore = win.canvas->strokeColor;
+        emit win.canvas->tabletActionTriggered("cycle_color", false);
+        QCOMPARE(win.canvas->shapeType, QString("rect"));
+        QCOMPARE(win.canvas->strokeColor, colorBefore);
+        emit win.canvas->tabletActionTriggered("cycle_color", false);
+        QCOMPARE(win.canvas->shapeType, QString("ellipse"));
+        QCOMPARE(win.canvas->strokeColor, colorBefore);
+
+        // 4b. Shape tool must use custom crosshair cursor (NOT Qt::ArrowCursor!)
+        QVERIFY(win.canvas->cursor().shape() != Qt::ArrowCursor);
+
+        // 5. Sharp rectangle (no rx="8" in SVG) + 2D/3D coordinate axes drawing & bounds
+        auto rItem = std::make_shared<BoardItem>();
+        rItem->kind = BoardItem::Kind::Shape;
+        rItem->shapeType = "rect";
+        rItem->x1 = 10; rItem->y1 = 10; rItem->x2 = 110; rItem->y2 = 90;
+        rItem->color = "#FFFFFF";
+        rItem->width = 3.0;
+        win.canvas->items.append(rItem);
+
+        auto c2 = std::make_shared<BoardItem>();
+        c2->kind = BoardItem::Kind::Shape;
+        c2->shapeType = "coord2d";
+        c2->x1 = 200; c2->y1 = 200; c2->x2 = 340; c2->y2 = 320;
+        c2->color = "#38BDF8";
+        c2->width = 2.5;
+        win.canvas->items.append(c2);
+
+        auto c3 = std::make_shared<BoardItem>();
+        c3->kind = BoardItem::Kind::Shape;
+        c3->shapeType = "coord3d";
+        c3->x1 = 420; c3->y1 = 200; c3->x2 = 560; c3->y2 = 100;
+        c3->color = "#10B981";
+        c3->width = 2.5;
+        win.canvas->items.append(c3);
+        const QRectF c3Bounds = c3->tightBounds();
+        QVERIFY2(c3Bounds.left() < 420.0, "coord3d tightBounds must include Z-axis extension");
+
+        QTemporaryDir td;
+        QVERIFY(td.isValid());
+        const QString svgPath = td.filePath("shapes_check.svg");
+        BoardState st;
+        st.items = win.canvas->items;
+        QString err;
+        QVERIFY2(exportSvgFile(svgPath, st, &err), qPrintable(err));
+        QFile sf(svgPath);
+        QVERIFY(sf.open(QIODevice::ReadOnly));
+        const QString svg = QString::fromUtf8(sf.readAll());
+        QVERIFY(!svg.contains("rx=\"8\""));
+        QVERIFY(svg.contains("<rect "));
+        QVERIFY(svg.contains("<polyline "));
+
+        // 6. Interactive coord2d / coord3d placement splits into per-arm arrows & exact eraser hits only touched arm
+        SlateCanvas c2dCanvas(darkTheme());
+        c2dCanvas.resize(800, 600);
+        c2dCanvas.tool = "shape";
+        c2dCanvas.shapeType = "coord2d";
+        c2dCanvas.eraserMode = "total";
+        c2dCanvas.eraserFadePreview = false;
+        c2dCanvas.eraserRadius = 12.0;
+
+        QTest::mousePress(&c2dCanvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 300));
+        QTest::mouseMove(&c2dCanvas, QPoint(400, 400));
+        QTest::mouseRelease(&c2dCanvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 400));
+        QCOMPARE(c2dCanvas.items.size(), 4);  // +X, -X, +Y, -Y arms
+
+        // Hover-erasing empty quadrant (top-right, away from axes) must erase NOTHING
+        c2dCanvas.tool = "eraser";
+        QTest::mousePress(&c2dCanvas, Qt::LeftButton, Qt::NoModifier, QPoint(360, 240));
+        QTest::mouseRelease(&c2dCanvas, Qt::LeftButton, Qt::NoModifier, QPoint(360, 240));
+        QCOMPARE(c2dCanvas.items.size(), 4);
+
+        // Erasing on the top +Y arm (300, 230) deletes ONLY that arm (leaving 3!)
+        QTest::mousePress(&c2dCanvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 230));
+        QTest::mouseRelease(&c2dCanvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 230));
+        QCOMPARE(c2dCanvas.items.size(), 3);
+
+        // Undo erase restores 4, undo placement removes all 4 cleanly
+        c2dCanvas.undo();
+        QCOMPARE(c2dCanvas.items.size(), 4);
+        c2dCanvas.undo();
+        QCOMPARE(c2dCanvas.items.size(), 0);
+
+        // 7. coord3d splits into 6 symmetric arms (+X, -X, +Y, -Y, +Z, -Z) & single-arm erase works
+        c2dCanvas.tool = "shape";
+        c2dCanvas.shapeType = "coord3d";
+        QTest::mousePress(&c2dCanvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 300));
+        QTest::mouseMove(&c2dCanvas, QPoint(400, 400));
+        QTest::mouseRelease(&c2dCanvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 400));
+        QCOMPARE(c2dCanvas.items.size(), 6);
+        c2dCanvas.tool = "eraser";
+        QTest::mousePress(&c2dCanvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 230));
+        QTest::mouseRelease(&c2dCanvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 230));
+        QCOMPARE(c2dCanvas.items.size(), 5);
+
+        // 8. Zoom in/out via tablet action uses exact 5% increments
+        win.canvas->setZoom(1.0);
+        emit win.canvas->tabletActionTriggered("zoom_in", false);
+        QCOMPARE(qRound(win.canvas->zoom * 100.0), 105);
+        emit win.canvas->tabletActionTriggered("zoom_in", false);
+        QCOMPARE(qRound(win.canvas->zoom * 100.0), 110);
+        emit win.canvas->tabletActionTriggered("zoom_out", false);
+        QCOMPARE(qRound(win.canvas->zoom * 100.0), 105);
+        emit win.canvas->tabletActionTriggered("zoom_out", false);
+        QCOMPARE(qRound(win.canvas->zoom * 100.0), 100);
+        emit win.canvas->tabletActionTriggered("zoom_out", false);
+        QCOMPARE(qRound(win.canvas->zoom * 100.0), 95);
+    }
 };
 
 QTEST_MAIN(SlateNuclearTests)

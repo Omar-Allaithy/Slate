@@ -303,8 +303,8 @@ void SlateCanvas::updateToolCursor(bool force) {
         applyCursor(QCursor(pm, sz / 2, sz / 2));
         return;
     }
-    if (et == "rect" || et == "ellipse" || et == "diamond" || et == "triangle" ||
-        et == "line" || et == "arrow" || et == "note" || et == "text") {
+    if (et == "shape" || et == "rect" || et == "ellipse" || et == "diamond" || et == "triangle" ||
+        et == "line" || et == "arrow" || et == "coord2d" || et == "coord3d" || et == "note" || et == "text") {
         applyCursor(makePlusCursor());
         return;
     }
@@ -1654,7 +1654,8 @@ void SlateCanvas::paintShape(QPainter& p, const BoardItem& it, double alphaMul) 
                    std::abs(it.x2 - it.x1), std::abs(it.y2 - it.y1));
 
     if (it.shapeType == "rect") {
-        p.drawRoundedRect(r, 8.0, 8.0);
+        p.setPen(QPen(col, it.width, toQtPenStyle(it.style), Qt::SquareCap, Qt::MiterJoin));
+        p.drawRect(r);
     } else if (it.shapeType == "ellipse") {
         p.drawEllipse(r);
     } else if (it.shapeType == "diamond") {
@@ -1669,11 +1670,46 @@ void SlateCanvas::paintShape(QPainter& p, const BoardItem& it, double alphaMul) 
     } else if (it.shapeType == "arrow") {
         p.drawLine(QPointF(it.x1, it.y1), QPointF(it.x2, it.y2));
         const double angle = std::atan2(it.y2 - it.y1, it.x2 - it.x1);
-        const double head = std::max(12.0, it.width * 4.2);
-        const QPointF p1(it.x2 - head * std::cos(angle - 0.45), it.y2 - head * std::sin(angle - 0.45));
-        const QPointF p2(it.x2 - head * std::cos(angle + 0.45), it.y2 - head * std::sin(angle + 0.45));
+        const double head = std::max(8.5, it.width * 3.0);
+        const QPointF p1(it.x2 - head * std::cos(angle - 0.38), it.y2 - head * std::sin(angle - 0.38));
+        const QPointF p2(it.x2 - head * std::cos(angle + 0.38), it.y2 - head * std::sin(angle + 0.38));
         p.drawLine(QPointF(it.x2, it.y2), p1);
         p.drawLine(QPointF(it.x2, it.y2), p2);
+    } else if (it.shapeType == "coord2d" || it.shapeType == "coord3d") {
+        const double axisW = std::clamp(it.width * 0.65, 1.2, 2.2);
+        QPen axisPen = p.pen();
+        axisPen.setWidthF(axisW);
+        p.setPen(axisPen);
+        auto drawAxis = [&](QPointF a, QPointF b) {
+            p.drawLine(a, b);
+            const double len = std::hypot(b.x() - a.x(), b.y() - a.y());
+            if (len < 6.0) return;
+            const double ang = std::atan2(b.y() - a.y(), b.x() - a.x());
+            const double head = 8.0 + axisW * 1.8;
+            p.drawLine(b, QPointF(b.x() - head * std::cos(ang - 0.36), b.y() - head * std::sin(ang - 0.36)));
+            p.drawLine(b, QPointF(b.x() - head * std::cos(ang + 0.36), b.y() - head * std::sin(ang + 0.36)));
+        };
+        const QPointF origin(it.x1, it.y1);
+        if (it.shapeType == "coord2d") {
+            const double rx = std::max(28.0, std::abs(it.x2 - it.x1));
+            const double ry = std::max(28.0, std::abs(it.y2 - it.y1));
+            drawAxis(origin, QPointF(it.x1 + rx, it.y1));
+            drawAxis(origin, QPointF(it.x1 - rx, it.y1));
+            drawAxis(origin, QPointF(it.x1, it.y1 - ry));
+            drawAxis(origin, QPointF(it.x1, it.y1 + ry));
+        } else {
+            const double rx = std::max(28.0, std::abs(it.x2 - it.x1));
+            const double ry = std::max(28.0, std::abs(it.y2 - it.y1));
+            const double rz = std::max(24.0, 0.52 * std::hypot(rx, ry));
+            const double zx = rz * 0.78;
+            const double zy = rz * 0.62;
+            drawAxis(origin, QPointF(it.x1 + rx, it.y1));
+            drawAxis(origin, QPointF(it.x1 - rx, it.y1));
+            drawAxis(origin, QPointF(it.x1, it.y1 - ry));
+            drawAxis(origin, QPointF(it.x1, it.y1 + ry));
+            drawAxis(origin, QPointF(it.x1 - zx, it.y1 + zy));
+            drawAxis(origin, QPointF(it.x1 + zx, it.y1 - zy));
+        }
     }
     p.restore();
 }
@@ -2055,6 +2091,64 @@ SlateCanvas::ResizeCorner SlateCanvas::hitTestSelectionHandle(const QPointF& scr
     return ResizeCorner::None;
 }
 
+static bool shapeHitsEraser(const BoardItem& it, const QPointF& worldPos, double radius) {
+    const double hitR = radius + it.width * 0.5;
+    if (!it.boundingRect().adjusted(-hitR, -hitR, hitR, hitR).contains(worldPos)) return false;
+
+    const double px = worldPos.x();
+    const double py = worldPos.y();
+    auto hitSeg = [&](QPointF a, QPointF b) {
+        return distPointToSegment(px, py, a.x(), a.y(), b.x(), b.y()) <= hitR;
+    };
+
+    if (it.shapeType == "line" || it.shapeType == "arrow") {
+        return hitSeg(QPointF(it.x1, it.y1), QPointF(it.x2, it.y2));
+    }
+    const QRectF r(std::min(it.x1, it.x2), std::min(it.y1, it.y2),
+                   std::abs(it.x2 - it.x1), std::abs(it.y2 - it.y1));
+    if (!it.fillColor.isEmpty() && r.contains(worldPos)) return true;
+
+    if (it.shapeType == "rect") {
+        return hitSeg(r.topLeft(), r.topRight()) || hitSeg(r.topRight(), r.bottomRight()) ||
+               hitSeg(r.bottomRight(), r.bottomLeft()) || hitSeg(r.bottomLeft(), r.topLeft());
+    }
+    if (it.shapeType == "diamond") {
+        const QPointF t(r.center().x(), r.top()), ri(r.right(), r.center().y());
+        const QPointF b(r.center().x(), r.bottom()), l(r.left(), r.center().y());
+        return hitSeg(t, ri) || hitSeg(ri, b) || hitSeg(b, l) || hitSeg(l, t);
+    }
+    if (it.shapeType == "triangle") {
+        const QPointF t(r.center().x(), r.top()), br = r.bottomRight(), bl = r.bottomLeft();
+        return hitSeg(t, br) || hitSeg(br, bl) || hitSeg(bl, t);
+    }
+    if (it.shapeType == "ellipse") {
+        const double rx = std::max(1.0, r.width() * 0.5);
+        const double ry = std::max(1.0, r.height() * 0.5);
+        const double nx = (px - r.center().x()) / rx;
+        const double ny = (py - r.center().y()) / ry;
+        const double d = std::hypot(nx, ny);
+        const double tol = hitR / std::min(rx, ry);
+        return std::abs(d - 1.0) <= tol;
+    }
+    if (it.shapeType == "coord2d") {
+        const double rx = std::max(28.0, std::abs(it.x2 - it.x1));
+        const double ry = std::max(28.0, std::abs(it.y2 - it.y1));
+        return hitSeg(QPointF(it.x1 - rx, it.y1), QPointF(it.x1 + rx, it.y1)) ||
+               hitSeg(QPointF(it.x1, it.y1 - ry), QPointF(it.x1, it.y1 + ry));
+    }
+    if (it.shapeType == "coord3d") {
+        const double rx = std::max(28.0, std::abs(it.x2 - it.x1));
+        const double ry = std::max(28.0, std::abs(it.y2 - it.y1));
+        const double rz = std::max(24.0, 0.52 * std::hypot(rx, ry));
+        const double zx = rz * 0.78;
+        const double zy = rz * 0.62;
+        return hitSeg(QPointF(it.x1 - rx, it.y1), QPointF(it.x1 + rx, it.y1)) ||
+               hitSeg(QPointF(it.x1, it.y1 - ry), QPointF(it.x1, it.y1 + ry)) ||
+               hitSeg(QPointF(it.x1 - zx, it.y1 + zy), QPointF(it.x1 + zx, it.y1 - zy));
+    }
+    return it.boundingRect().adjusted(-hitR, -hitR, hitR, hitR).contains(worldPos);
+}
+
 bool SlateCanvas::strokeHitsEraser(const BoardItem& it, const QPointF& worldPos, double radius) const {
     if (it.points.isEmpty()) return false;
     if (!it.boundingRect().adjusted(-radius, -radius, radius, radius).contains(worldPos)) return false;
@@ -2245,8 +2339,10 @@ void SlateCanvas::applyPartialEraserAt(const QPointF& worldPos) {
             continue;
         }
         if (it->kind != BoardItem::Kind::Stroke) {
-            const bool hit = it->boundingRect().adjusted(-eraserRadius * 0.5, -eraserRadius * 0.5,
-                                                         eraserRadius * 0.5, eraserRadius * 0.5).contains(worldPos);
+            const bool hit = (it->kind == BoardItem::Kind::Shape)
+                                 ? shapeHitsEraser(*it, worldPos, eraserRadius)
+                                 : it->boundingRect().adjusted(-eraserRadius * 0.5, -eraserRadius * 0.5,
+                                                               eraserRadius * 0.5, eraserRadius * 0.5).contains(worldPos);
             if (hit) {
                 if (!eraseUndoPushed_) { pushUndo(); eraseUndoPushed_ = true; }
                 anyChanged = true;
@@ -2333,6 +2429,8 @@ void SlateCanvas::applyEraserAt(const QPointF& worldPos) {
             bool hit = false;
             if (it->kind == BoardItem::Kind::Stroke) {
                 hit = strokeHitsEraser(*it, worldPos, eraserRadius);
+            } else if (it->kind == BoardItem::Kind::Shape) {
+                hit = shapeHitsEraser(*it, worldPos, eraserRadius);
             } else {
                 hit = it->boundingRect().adjusted(-eraserRadius * 0.5, -eraserRadius * 0.5,
                                                   eraserRadius * 0.5, eraserRadius * 0.5).contains(worldPos);
@@ -2358,6 +2456,8 @@ void SlateCanvas::applyEraserAt(const QPointF& worldPos) {
         bool hit = false;
         if (it->kind == BoardItem::Kind::Stroke) {
             hit = strokeHitsEraser(*it, worldPos, eraserRadius);
+        } else if (it->kind == BoardItem::Kind::Shape) {
+            hit = shapeHitsEraser(*it, worldPos, eraserRadius);
         } else {
             hit = it->boundingRect().adjusted(-eraserRadius * 0.5, -eraserRadius * 0.5,
                                               eraserRadius * 0.5, eraserRadius * 0.5).contains(worldPos);
@@ -2470,11 +2570,12 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         update();
         return;
     }
-    if (et == "rect" || et == "ellipse" || et == "diamond" || et == "triangle" || et == "line" || et == "arrow") {
+    if (et == "shape" || et == "rect" || et == "ellipse" || et == "diamond" ||
+        et == "triangle" || et == "line" || et == "arrow" || et == "coord2d" || et == "coord3d") {
         if (!insideAnyPage(worldPos)) return;
         activeShape_ = std::make_shared<BoardItem>();
         activeShape_->kind = BoardItem::Kind::Shape;
-        activeShape_->shapeType = et;
+        activeShape_->shapeType = (et == "shape") ? shapeType : et;
         activeShape_->x1 = worldPos.x();
         activeShape_->y1 = worldPos.y();
         activeShape_->x2 = worldPos.x();
@@ -2883,8 +2984,47 @@ void SlateCanvas::handleRelease(const QPointF&) {
     }
     if (activeShape_) {
         pushUndo();
-        activeShape_->invalidateGeometry();
-        items.append(activeShape_);
+        if (activeShape_->shapeType == "coord2d" || activeShape_->shapeType == "coord3d") {
+            const double axisW = std::clamp(activeShape_->width * 0.65, 1.2, 2.2);
+            auto addArm = [&](double ax1, double ay1, double ax2, double ay2) {
+                auto arm = std::make_shared<BoardItem>();
+                arm->kind = BoardItem::Kind::Shape;
+                arm->shapeType = "arrow";
+                arm->x1 = ax1; arm->y1 = ay1;
+                arm->x2 = ax2; arm->y2 = ay2;
+                arm->color = activeShape_->color;
+                arm->width = axisW;
+                arm->opacity = activeShape_->opacity;
+                arm->style = activeShape_->style;
+                arm->invalidateGeometry();
+                items.append(arm);
+            };
+            const double ox = activeShape_->x1;
+            const double oy = activeShape_->y1;
+            if (activeShape_->shapeType == "coord2d") {
+                const double rx = std::max(28.0, std::abs(activeShape_->x2 - ox));
+                const double ry = std::max(28.0, std::abs(activeShape_->y2 - oy));
+                addArm(ox, oy, ox + rx, oy);
+                addArm(ox, oy, ox - rx, oy);
+                addArm(ox, oy, ox, oy - ry);
+                addArm(ox, oy, ox, oy + ry);
+            } else {
+                const double rx = std::max(28.0, std::abs(activeShape_->x2 - ox));
+                const double ry = std::max(28.0, std::abs(activeShape_->y2 - oy));
+                const double rz = std::max(24.0, 0.52 * std::hypot(rx, ry));
+                const double zx = rz * 0.78;
+                const double zy = rz * 0.62;
+                addArm(ox, oy, ox + rx, oy);
+                addArm(ox, oy, ox - rx, oy);
+                addArm(ox, oy, ox, oy - ry);
+                addArm(ox, oy, ox, oy + ry);
+                addArm(ox, oy, ox - zx, oy + zy);
+                addArm(ox, oy, ox + zx, oy - zy);
+            }
+        } else {
+            activeShape_->invalidateGeometry();
+            items.append(activeShape_);
+        }
         activeShape_.reset();
         markSpatialDirty();
         emit boardModified();
@@ -3054,7 +3194,7 @@ void SlateCanvas::tabletEvent(QTabletEvent* event) {
 
     auto isToolAction = [](const QString& act) {
         return act == "eraser" || act == "pan" || act == "select" ||
-               act == "pen" || act == "highlighter" || act == "laser";
+               act == "pen" || act == "highlighter" || act == "laser" || act == "shape";
     };
 
     QString nextTemp;
@@ -3301,7 +3441,7 @@ void SlateCanvas::mouseReleaseEvent(QMouseEvent* event) {
                 const QString act = (entry.idx < penBtnActions.size()) ? penBtnActions[entry.idx] : entry.fallback;
                 const QString mode = (entry.idx < penBtnModes.size()) ? penBtnModes[entry.idx] : QStringLiteral("hold");
                 if (mode != "toggle" && (act == "eraser" || act == "pan" || act == "select" ||
-                                         act == "pen" || act == "highlighter" || act == "laser")) {
+                                         act == "pen" || act == "highlighter" || act == "laser" || act == "shape")) {
                     nextTemp = act;
                     break;
                 }

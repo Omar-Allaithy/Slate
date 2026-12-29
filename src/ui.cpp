@@ -104,7 +104,7 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
         const QStringList padModes = prefs.value("tablet_btn_modes", QStringList{}).toStringList();
         const QString mode = (idx >= 0 && idx < padModes.size()) ? padModes[idx] : QStringLiteral("toggle");
         const bool isTool = (act == "pen" || act == "highlighter" || act == "laser" ||
-                             act == "eraser" || act == "select" || act == "pan");
+                             act == "eraser" || act == "select" || act == "pan" || act == "shape");
         if (isTool && mode == "hold") {
             canvas->setTemporaryTool(pressed ? act : QString());
             return;
@@ -203,11 +203,11 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
     bindKey("H", [this]() { selectTool("highlighter", false); }, true);
     bindKey("K", [this]() { selectTool("laser", false); }, true);
     bindKey("E", [this]() { selectTool("eraser", false); }, true);
-    bindKey("R", [this]() { selectTool("rect", false); }, true);
-    bindKey("O", [this]() { selectTool("ellipse", false); }, true);
-    bindKey("D", [this]() { selectTool("diamond", false); }, true);
-    bindKey("L", [this]() { selectTool("line", false); }, true);
-    bindKey("A", [this]() { selectTool("arrow", false); }, true);
+    bindKey("R", [this]() { selectTool("shape", false); }, true);
+    bindKey("O", [this]() { canvas->shapeType = "ellipse"; selectTool("shape", false); }, true);
+    bindKey("D", [this]() { canvas->shapeType = "diamond"; selectTool("shape", false); }, true);
+    bindKey("L", [this]() { canvas->shapeType = "line"; selectTool("shape", false); }, true);
+    bindKey("A", [this]() { canvas->shapeType = "arrow"; selectTool("shape", false); }, true);
     bindKey("N", [this]() { selectTool("note", false); }, true);
     bindKey("T", [this]() { selectTool("text", false); }, true);
     bindKey("I", [this]() { actionInsertImage(); }, true);
@@ -496,8 +496,7 @@ void SlateMainWindow::buildToolBar() {
         {"pen", "Pen (P)"}, {"highlighter", "Highlighter (H)"}, {"rainbow", "Rainbow Pen"},
         {"laser", "Laser Pointer (K)"}, {"eraser", "Eraser (E)"},
         {"|", ""},
-        {"rect", "Rectangle (R)"}, {"ellipse", "Ellipse (O)"}, {"diamond", "Diamond (D)"},
-        {"triangle", "Triangle"}, {"line", "Line (L)"}, {"arrow", "Arrow (A)"},
+        {"shape", "Shapes (R)"},
         {"|", ""},
         {"note", "Sticky Note (N)"}, {"text", "Text (T)"}, {"image", "Insert Image (I)"},
         {"|", ""},
@@ -539,7 +538,8 @@ void SlateMainWindow::syncToolButtons() {
     const QString hov = theme.hoverBg.name(QColor::HexArgb);
     for (auto it = toolButtons_.cbegin(); it != toolButtons_.cend(); ++it) {
         const bool isAct = (it.key() == active);
-        it.value()->setIcon(makeIcon(it.key(), isAct ? Qt::white : theme.text, 22));
+        const QString iconKey = (it.key() == "shape") ? canvas->shapeType : it.key();
+        it.value()->setIcon(makeIcon(iconKey, isAct ? Qt::white : theme.text, 22));
         it.value()->setStyleSheet(QString(
             "QToolButton { background: %1; border: none; border-radius: 10px; padding: 6px; }"
             "QToolButton:hover { background: %2; }"
@@ -646,9 +646,47 @@ void SlateMainWindow::populateDrawer() {
     }
 
     const bool isHl = (t == "highlighter");
-    const bool isClosedShape = (t == "rect" || t == "ellipse" || t == "diamond" || t == "triangle");
+    const bool isShape = (t == "shape");
+    const QString effShape = isShape ? canvas->shapeType : t;
+    const bool isClosedShape = (effShape == "rect" || effShape == "ellipse" || effShape == "diamond" || effShape == "triangle");
     const bool isPenLike = (t == "pen" || t == "highlighter" || t == "rainbow" || t == "text" ||
-                            isClosedShape || t == "line" || t == "arrow");
+                            isShape || isClosedShape || t == "line" || t == "arrow");
+
+    if (isShape) {
+        const QVector<std::pair<QString, QString>> shapeDefs = {
+            {"rect", "Rectangle / Square"},
+            {"ellipse", "Circle / Ellipse"},
+            {"triangle", "Triangle"},
+            {"diamond", "Diamond"},
+            {"line", "Line"},
+            {"arrow", "Arrow"},
+            {"coord2d", "2D Axes"},
+            {"coord3d", "3D Axes"},
+        };
+        for (const auto& sd : shapeDefs) {
+            auto* sb = new QToolButton(drawer_);
+            sb->setObjectName(QString("shapePick_%1").arg(sd.first));
+            sb->setFixedSize(30, 28);
+            sb->setIconSize(QSize(18, 18));
+            sb->setToolTip(sd.second);
+            const bool sel = (canvas->shapeType == sd.first);
+            sb->setIcon(makeIcon(sd.first, sel ? Qt::white : theme.text, 18));
+            sb->setStyleSheet(QString("QToolButton { border-radius: 7px; background: %1; padding: 3px; }")
+                                  .arg(sel ? theme.accent.name() : "transparent"));
+            connect(sb, &QToolButton::clicked, this, [this, sk = sd.first]() {
+                canvas->shapeType = sk;
+                syncToolButtons();
+                QTimer::singleShot(0, this, [this]() { if (drawerOpen_) populateDrawer(); });
+            });
+            lay->addWidget(sb);
+            sb->show();
+        }
+        auto* sep = new QWidget(drawer_);
+        sep->setFixedSize(1, 20);
+        sep->setStyleSheet(QString("background: %1;").arg(theme.separator.name(QColor::HexArgb)));
+        lay->addWidget(sep);
+        sep->show();
+    }
 
     if (isPenLike && t != "rainbow") {
         QVector<QString> swatches;
@@ -1328,7 +1366,7 @@ void SlateMainWindow::buildZoomBar() {
     auto* minus = new QToolButton(zoomPill_);
     minus->setIcon(makeIcon("minus", theme.text, 16));
     minus->setFixedSize(26, 26);
-    connect(minus, &QToolButton::clicked, this, [this]() { canvas->setZoom(canvas->zoom / 1.15); });
+    connect(minus, &QToolButton::clicked, this, [this]() { executeTabletAction("zoom_out", false); });
 
     zoomLbl_ = new QLabel("100%", zoomPill_);
     zoomLbl_->setFixedWidth(44);
@@ -1338,7 +1376,7 @@ void SlateMainWindow::buildZoomBar() {
     auto* plus = new QToolButton(zoomPill_);
     plus->setIcon(makeIcon("plus", theme.text, 16));
     plus->setFixedSize(26, 26);
-    connect(plus, &QToolButton::clicked, this, [this]() { canvas->setZoom(canvas->zoom * 1.15); });
+    connect(plus, &QToolButton::clicked, this, [this]() { executeTabletAction("zoom_in", false); });
 
     lay->addWidget(minus);
     lay->addWidget(zoomLbl_);
@@ -1431,6 +1469,14 @@ void SlateMainWindow::selectPaletteColorIndex(int idx) {
 
 void SlateMainWindow::cycleToolColor() {
     const QString t = canvas->tool;
+    if (t == "shape") {
+        static const QStringList kShapes = {"rect", "ellipse", "triangle", "diamond", "line", "arrow", "coord2d", "coord3d"};
+        const int curIdx = kShapes.indexOf(canvas->shapeType);
+        canvas->shapeType = kShapes[(curIdx + 1) % kShapes.size()];
+        syncToolButtons();
+        if (drawerOpen_) populateDrawer();
+        return;
+    }
     if (t == "eraser" || t == "pan" || t == "select" || t == "laser" || t == "rainbow") return;
     if (t == "note") {
         const auto& pairs = stickyColors();
@@ -1489,9 +1535,9 @@ void SlateMainWindow::executeTabletAction(const QString& actionKey, bool isToolT
     } else if (actionKey == "redo") {
         canvas->redo();
     } else if (actionKey == "zoom_in") {
-        canvas->setZoom(canvas->zoom * 1.15);
+        canvas->setZoom(std::floor(canvas->zoom * 20.0 + 1e-6 + 1.0) / 20.0);
     } else if (actionKey == "zoom_out") {
-        canvas->setZoom(canvas->zoom / 1.15);
+        canvas->setZoom(std::ceil(canvas->zoom * 20.0 - 1e-6 - 1.0) / 20.0);
     } else if (actionKey == "reset_view") {
         canvas->resetView();
     } else if (actionKey == "prev_page") {
@@ -1503,7 +1549,7 @@ void SlateMainWindow::executeTabletAction(const QString& actionKey, bool isToolT
     } else if (actionKey == "toggle_zen") {
         setZenMode(!zenMode_);
     } else if (actionKey == "pen" || actionKey == "highlighter" || actionKey == "laser" ||
-               actionKey == "eraser" || actionKey == "select" || actionKey == "pan") {
+               actionKey == "eraser" || actionKey == "select" || actionKey == "pan" || actionKey == "shape") {
         if (isToolToggle) {
             if (canvas->tool == actionKey) {
                 const QString restore = (preToggleTool_.isEmpty() || preToggleTool_ == actionKey)

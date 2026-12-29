@@ -125,6 +125,7 @@ public:
 
     // Independent tool state
     QString tool = "pen";
+    QString shapeType = "rect";         // rect | ellipse | triangle | diamond | line | arrow | coord2d | coord3d
     QString selectMode = "rect";        // rect | lasso
     QString cursorStyle = "crosshair";  // crosshair | dot | ring | system
     QString strokeColor = "#F8FAFC";

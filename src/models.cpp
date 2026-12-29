@@ -43,10 +43,28 @@ QRectF BoardItem::tightBounds() const {
             }
             break;
         }
-        case Kind::Shape:
-            tb = QRectF(std::min(x1, x2), std::min(y1, y2),
-                        std::abs(x2 - x1), std::abs(y2 - y1));
+        case Kind::Shape: {
+            double minX = std::min(x1, x2), maxX = std::max(x1, x2);
+            double minY = std::min(y1, y2), maxY = std::max(y1, y2);
+            if (shapeType == "coord2d") {
+                const double rx = std::max(28.0, std::abs(x2 - x1));
+                const double ry = std::max(28.0, std::abs(y2 - y1));
+                minX = x1 - rx; maxX = x1 + rx;
+                minY = y1 - ry; maxY = y1 + ry;
+            } else if (shapeType == "coord3d") {
+                const double rx = std::max(28.0, std::abs(x2 - x1));
+                const double ry = std::max(28.0, std::abs(y2 - y1));
+                const double rz = std::max(24.0, 0.52 * std::hypot(rx, ry));
+                const double zx = rz * 0.78;
+                const double zy = rz * 0.62;
+                minX = x1 - std::max(rx, zx);
+                maxX = x1 + std::max(rx, zx);
+                minY = y1 - std::max(ry, zy);
+                maxY = y1 + std::max(ry, zy);
+            }
+            tb = QRectF(minX, minY, maxX - minX, maxY - minY);
             break;
+        }
         case Kind::Note:
         case Kind::Image:
             tb = QRectF(x, y, w, h);
@@ -770,7 +788,7 @@ bool exportSvgFile(const QString& path, const BoardState& state, QString* errOut
             const QString fillOp = it->fillColor.isEmpty() ? "" : QString(" fill-opacity=\"%1\"").arg(it->opacity);
             const QString dash = svgDashAttr(it->style, it->width);
             if (it->shapeType == "rect") {
-                svg += QString("  <rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" rx=\"8\" fill=\"%5\"%6 stroke=\"%7\" stroke-width=\"%8\" stroke-opacity=\"%9\" stroke-linejoin=\"round\"%10/>\n")
+                svg += QString("  <rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" fill=\"%5\"%6 stroke=\"%7\" stroke-width=\"%8\" stroke-opacity=\"%9\" stroke-linejoin=\"miter\"%10/>\n")
                            .arg(r.x()).arg(r.y()).arg(r.width()).arg(r.height())
                            .arg(fill, fillOp, xmlEsc(it->color)).arg(it->width).arg(it->opacity).arg(dash);
             } else if (it->shapeType == "ellipse") {
@@ -797,12 +815,35 @@ bool exportSvgFile(const QString& path, const BoardState& state, QString* errOut
                            .arg(it->x1).arg(it->y1).arg(it->x2).arg(it->y2)
                            .arg(xmlEsc(it->color)).arg(it->width).arg(it->opacity).arg(dash);
                 const double angle = std::atan2(it->y2 - it->y1, it->x2 - it->x1);
-                const double head = std::max(12.0, it->width * 4.2);
-                const QPointF p1(it->x2 - head * std::cos(angle - 0.45), it->y2 - head * std::sin(angle - 0.45));
-                const QPointF p2(it->x2 - head * std::cos(angle + 0.45), it->y2 - head * std::sin(angle + 0.45));
+                const double head = std::max(8.5, it->width * 3.0);
+                const QPointF p1(it->x2 - head * std::cos(angle - 0.38), it->y2 - head * std::sin(angle - 0.38));
+                const QPointF p2(it->x2 - head * std::cos(angle + 0.38), it->y2 - head * std::sin(angle + 0.38));
                 svg += QString("  <polyline points=\"%1,%2 %3,%4 %5,%6\" fill=\"none\" stroke=\"%7\" stroke-width=\"%8\" stroke-opacity=\"%9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n")
                            .arg(p1.x()).arg(p1.y()).arg(it->x2).arg(it->y2).arg(p2.x()).arg(p2.y())
                            .arg(xmlEsc(it->color)).arg(it->width).arg(it->opacity);
+            } else if (it->shapeType == "coord2d" || it->shapeType == "coord3d") {
+                auto addAxisSvg = [&](double ax1, double ay1, double ax2, double ay2) {
+                    svg += QString("  <line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%4\" stroke=\"%5\" stroke-width=\"%6\" stroke-opacity=\"%7\" stroke-linecap=\"round\"%8/>\n")
+                               .arg(ax1).arg(ay1).arg(ax2).arg(ay2)
+                               .arg(xmlEsc(it->color)).arg(it->width).arg(it->opacity).arg(dash);
+                    const double ang = std::atan2(ay2 - ay1, ax2 - ax1);
+                    const double head = std::max(10.0, it->width * 3.6);
+                    const QPointF p1(ax2 - head * std::cos(ang - 0.45), ay2 - head * std::sin(ang - 0.45));
+                    const QPointF p2(ax2 - head * std::cos(ang + 0.45), ay2 - head * std::sin(ang + 0.45));
+                    svg += QString("  <polyline points=\"%1,%2 %3,%4 %5,%6\" fill=\"none\" stroke=\"%7\" stroke-width=\"%8\" stroke-opacity=\"%9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n")
+                               .arg(p1.x()).arg(p1.y()).arg(ax2).arg(ay2).arg(p2.x()).arg(p2.y())
+                               .arg(xmlEsc(it->color)).arg(it->width).arg(it->opacity);
+                };
+                addAxisSvg(it->x1, it->y1, it->x2, it->y1);
+                addAxisSvg(it->x1, it->y1, it->x1, it->y2);
+                if (it->shapeType == "coord3d") {
+                    const double dx = it->x2 - it->x1;
+                    const double dy = it->y2 - it->y1;
+                    const double zLen = std::max(24.0, 0.52 * std::hypot(dx, dy));
+                    const double sx = (dx >= 0.0) ? -1.0 : 1.0;
+                    const double sy = (dy >= 0.0) ? 1.0 : -1.0;
+                    addAxisSvg(it->x1, it->y1, it->x1 + sx * zLen * 0.78, it->y1 + sy * zLen * 0.62);
+                }
             } else {
                 svg += QString("  <line x1=\"%1\" y1=\"%2\" x2=\"%3\" y2=\"%4\" stroke=\"%5\" stroke-width=\"%6\" stroke-opacity=\"%7\" stroke-linecap=\"round\"%8/>\n")
                            .arg(it->x1).arg(it->y1).arg(it->x2).arg(it->y2)

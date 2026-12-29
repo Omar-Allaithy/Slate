@@ -273,7 +273,28 @@ QIcon makeIcon(const QString& name, const QColor& color, int size) {
         p.drawLine(QPointF(10.5, 10.2), QPointF(15.6, 15.3));
         p.drawLine(QPointF(4.2, 19.3), QPointF(19.5, 19.3));
     } else if (name == "rect") {
-        p.drawRoundedRect(QRectF(4, 6, 16, 12), 2.5, 2.5);
+        p.drawRect(QRectF(4, 6, 16, 12));
+    } else if (name == "coord2d") {
+        p.drawLine(QPointF(3.5, 12), QPointF(20.5, 12));
+        p.drawLine(QPointF(12, 3.5), QPointF(12, 20.5));
+        p.drawLine(QPointF(18, 9.8), QPointF(20.5, 12));
+        p.drawLine(QPointF(18, 14.2), QPointF(20.5, 12));
+        p.drawLine(QPointF(6, 9.8), QPointF(3.5, 12));
+        p.drawLine(QPointF(6, 14.2), QPointF(3.5, 12));
+        p.drawLine(QPointF(9.8, 6), QPointF(12, 3.5));
+        p.drawLine(QPointF(14.2, 6), QPointF(12, 3.5));
+        p.drawLine(QPointF(9.8, 18), QPointF(12, 20.5));
+        p.drawLine(QPointF(14.2, 18), QPointF(12, 20.5));
+    } else if (name == "coord3d") {
+        p.drawLine(QPointF(3.5, 12), QPointF(20.5, 12));
+        p.drawLine(QPointF(12, 3.5), QPointF(12, 20.5));
+        p.drawLine(QPointF(5.5, 18.5), QPointF(18.5, 5.5));
+        p.drawLine(QPointF(18, 10), QPointF(20.5, 12));
+        p.drawLine(QPointF(18, 14), QPointF(20.5, 12));
+        p.drawLine(QPointF(10, 6), QPointF(12, 3.5));
+        p.drawLine(QPointF(14, 6), QPointF(12, 3.5));
+        p.drawLine(QPointF(5.5, 15.8), QPointF(5.5, 18.5));
+        p.drawLine(QPointF(8.2, 18.5), QPointF(5.5, 18.5));
     } else if (name == "ellipse") {
         p.drawEllipse(QRectF(3.5, 5.5, 17, 13));
     } else if (name == "diamond") {

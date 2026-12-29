@@ -35,7 +35,7 @@ struct BoardItem {
     QString penType = "pen";   // pen | highlighter | rainbow
 
     // Shape
-    QString shapeType = "rect";  // rect | ellipse | diamond | triangle | line | arrow
+    QString shapeType = "rect";  // rect | ellipse | diamond | triangle | line | arrow | coord2d | coord3d
     double x1 = 0.0, y1 = 0.0, x2 = 100.0, y2 = 100.0;
     QString fillColor;
 
