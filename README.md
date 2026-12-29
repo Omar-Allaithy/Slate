@@ -6,13 +6,13 @@
 
 **Native C++20 / Qt6 infinite whiteboard and PDF annotator for Linux.**
 
-[![Release](https://img.shields.io/github/v/release/Omar-Allaithy/Slate?style=flat-square&color=3B82F6&label=release)](https://github.com/Omar-Allaithy/Slate/releases/latest)
+[![Release](https://img.shields.io/github/v/release/qntrch/Slate?style=flat-square&color=3B82F6&label=release)](https://github.com/qntrch/Slate/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Linux%20(x86__64)-18181B?style=flat-square)](#download--install)
 [![Stack](https://img.shields.io/badge/C%2B%2B20-Qt6-3776AB?style=flat-square)](#build-from-source)
 [![Gear Lever](https://img.shields.io/badge/AppImage-Gear%20Lever%20Updatable-10B981?style=flat-square)](#appimage-auto-updatable)
 [![License](https://img.shields.io/badge/license-GPL--3.0-10B981?style=flat-square)](LICENSE)
 
-[**Download Latest Release**](https://github.com/Omar-Allaithy/Slate/releases/latest) · [Report Bug](https://github.com/Omar-Allaithy/Slate/issues/new?template=bug_report.md) · [Request Feature](https://github.com/Omar-Allaithy/Slate/issues/new?template=feature_request.md) · [Changelog](CHANGELOG.md)
+[**Download Latest Release**](https://github.com/qntrch/Slate/releases/latest) · [Report Bug](https://github.com/qntrch/Slate/issues/new?template=bug_report.md) · [Request Feature](https://github.com/qntrch/Slate/issues/new?template=feature_request.md) · [Changelog](CHANGELOG.md)
 
 </div>
 
@@ -38,7 +38,7 @@
     </td>
     <td width="44%" align="center">
       <img src="docs/screenshots/slate-settings.png" alt="Slate Tabbed Settings Dialog" width="100%" />
-      <br /><em>4-tab Settings — Document defaults, Drawing &amp; Tools, Appearance, and Tool Palettes</em>
+      <br /><em>5-tab Settings — Document defaults, Drawing &amp; Tools, Tablet &amp; Pen, Appearance, and Tool Palettes</em>
     </td>
   </tr>
 </table>
@@ -57,8 +57,13 @@
   - Auto-switches on stylus eraser tip and barrel button.
 - **Draw-and-Hold Shape Snapping**: Pause your stylus or mouse for `380 ms` at the end of a stroke to snap hand-drawn lines, circles/ellipses, squares/rectangles, and triangles into crisp vector shapes.
 
-### Shapes, Notes, Text & Images
-- **Vector Shapes**: Rectangle (`R`), Ellipse (`O`), Diamond (`D`), Triangle, Line (`L`), and Arrow (`A`), with optional `Shift` aspect/angle lock and **Fill Color** swatches + custom RGBA picker.
+### Shapes, Coordinate Axes, Notes, Text & Images
+- **Unified Shape Tool (`R`) & Dropdown**: All shapes grouped under one **Shapes** button that remembers your last-used shape and switches via dropdown (`R` / `O` / `D` / `L` / `A` or **Cycle Tool Color / Shape** button action):
+  - **Vector Shapes**: Sharp-cornered Rectangle/Square, Circle/Ellipse, Triangle, Diamond, Line, and Arrow, with optional `Shift` aspect/angle lock and **Fill Color** swatches + custom RGBA picker.
+  - **2D & 3D Coordinate Axes**: Interactive drag-to-size **2D Axes** (`+X / -X / +Y / -Y`) and **3D Axes** (`+X / -X / +Y / -Y / +Z / -Z`) from a shared origin, with individually erasable axis arms.
+- **Graphics Tablet & Pen Customization**:
+  - Auto-detects connected graphics tablets and express/stylus button counts via `sysfs` & `libwacom` (grayed out when disconnected).
+  - Customize every pen and tablet express button with **Temporary (Hold)** or **Toggle (Press)** modes, per-button **Nib Down Only** vs **Hover & Nib** protection, **Cycle Tool Color / Shape**, **Bind Key** shortcut recorder, and a toggle to leave control to your tablet driver.
 - **Inline Text (`T`) & Sticky Notes (`N`)**: Edit directly on the canvas at any zoom (`Ctrl+Enter` to commit, `Esc` to cancel) with customizable note colors, text sizes, and **Bold** toggle.
 - **Images (`I`)**: Drag-and-drop or insert PNG/JPEG/WebP images with live opacity control (`10–100%`).
 
@@ -81,27 +86,27 @@
 - **Fast C++20 / Qt6 Engine**: Uniform 512 px 2D spatial grid culling and cached item geometry for responsive panning and drawing on large boards.
 - **`.slate` v4 Project Format**: Standard PKZIP archive storing `board.json`, binary images, and the embedded source PDF so projects stay portable and self-contained (backward-compatible with v1–v3 `.slate` files).
 - **Full Exports**: Export full-board or paged **PNG** (up to `8192 px`), full-fidelity **SVG** (all shapes, strokes, multi-line text, and embedded images), and **PDF**.
-- **Customizable Workspace**: Dark and Light themes, custom Accent Color, Top/Bottom toolbar dock, configurable Pen Cursors (`Plus/Crosshair`, `Dot`, `Ring`, `System`), Zen Mode (`Alt+Z`), and Fullscreen (`F11`).
+- **Customizable Workspace**: Dark and Light themes, custom Accent Color, Top/Bottom toolbar dock, configurable Pen Cursors (`Plus/Crosshair`, `Dot`, `Ring`, `System`), exact `5%` zoom steps, Zen Mode (`Alt+Z`), and Fullscreen (`F11`).
 
 ---
 
 ## Download & Install
 
-Grab prebuilt packages from [**Releases**](https://github.com/Omar-Allaithy/Slate/releases/latest).
+Grab prebuilt packages from [**Releases**](https://github.com/qntrch/Slate/releases/latest).
 
 ### AppImage (Auto-Updatable)
-Download `Slate-0.5.2-x86_64.AppImage` and open it with **[Gear Lever](https://github.com/mijorus/gearlever)** (or any AppImageUpdate client).
-Update metadata (`gh-releases-zsync|Omar-Allaithy|Slate|latest|Slate-*-x86_64.AppImage.zsync`) is embedded directly in the AppImage so Gear Lever detects and installs new GitHub releases automatically.
+Download `Slate-0.7.0-x86_64.AppImage` and open it with **[Gear Lever](https://github.com/mijorus/gearlever)** (or any AppImageUpdate client).
+Update metadata (`gh-releases-zsync|qntrch|Slate|latest|Slate-*-x86_64.AppImage.zsync`) is embedded directly in the AppImage so Gear Lever detects and installs new GitHub releases automatically.
 
 ### Arch Linux / CachyOS (`.pkg.tar.zst`)
 ```bash
-sudo pacman -U slate-whiteboard-0.5.2-1-x86_64.pkg.tar.zst
+sudo pacman -U slate-whiteboard-0.7.0-1-x86_64.pkg.tar.zst
 ```
 
 ### Universal Tarball (`.tar.gz`)
 ```bash
-tar -xzf slate-0.5.2.tar.gz
-cd slate-0.5.2
+tar -xzf slate-0.7.0.tar.gz
+cd slate-0.7.0
 ./install.sh
 slate
 ```

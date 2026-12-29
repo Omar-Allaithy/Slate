@@ -3,6 +3,34 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-29
+
+### Added
+- **Unified Shape Tool & Dropdown:** Grouped all shapes into one **Shapes (`R`)** button with a dropdown picker, remembered active shape, and tablet/pen button support (**Shape Tool** + **Cycle Tool Color / Shape**).
+- **2D & 3D Coordinate Axes:** Added **2D Axes** (`+X / -X / +Y / -Y`) and **3D Axes** (`+X / -X / +Y / -Y / +Z / -Z`) with interactive drag-to-size from the origin and individually erasable axis arms.
+- **Exact 5% Zoom Steps:** Bottom-left `+` / `-` buttons and tablet/pen Zoom In / Zoom Out actions step in clean 5% increments.
+
+### Fixed
+- **Sharp Rectangles & Squares:** Removed rounded corners from preset and snapped rectangles/squares.
+- **Exact Shape Eraser Hit-Testing:** Shape erasing now checks actual edges and segments rather than bounding boxes.
+- **Shape Tool Cursor:** Kept the custom crosshair cursor active when selecting or switching to the Shape tool.
+
+## [0.6.1] - 2026-12-29
+
+### Added
+- **Universal Tablet Express Key Binding:** Added per-button **Bind Key** shortcut recorder in **Settings → Tablet & Pen** for virtual-keyboard tablet drivers alongside automatic `BTN_0..BTN_9` support.
+
+### Fixed
+- **Automatic Stylus Mode Detection:** Automatically detects styluses whose second button reports Eraser mode (`BTN_TOOL_RUBBER` without `BTN_STYLUS2`) while preserving physical tail erasers.
+
+## [0.6.0] - 2026-12-29
+
+### Added
+- **Graphics Tablet & Pen Button Customization:** Auto-detects connected tablets and button counts via `sysfs` & `libwacom` (grayed out when disconnected), with **Temporary (Hold)** vs **Toggle (Press)** modes, per-button **Nib Down Only** vs **Hover & Nib** protection, driver-passthrough toggle, and **Cycle Tool Color**.
+
+### Fixed
+- **Settings UI Polish:** Fixed Refresh button crash, crisp border rendering, and Pen Button 1/2 + Express Key 1–8 mappings.
+
 ## [0.5.2] - 2026-12-29
 
 ### Fixed
