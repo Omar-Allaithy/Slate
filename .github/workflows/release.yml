@@ -22,7 +22,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build g++ pkg-config curl file zlib1g-dev \
             libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 \
-            libfontconfig1 libfreetype6 qpdf patchelf fuse libfuse2 appstream
+            libfontconfig1 libfreetype6 qpdf patchelf fuse libfuse2 appstream zsync
 
       - name: Install Qt 6.7 LTS (with QtPdf)
         uses: jurplel/install-qt-action@v4

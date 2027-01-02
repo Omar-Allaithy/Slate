@@ -38,7 +38,7 @@ fetch_tool() {
     local url="$2"
     local dst="$TOOLS_DIR/$name"
     if [[ ! -x "$dst" ]]; then
-        echo "   Downloading $name into $TOOLS_DIR..."
+        echo "   Downloading $name into $TOOLS_DIR..." >&2
         curl -fsSL -o "$dst" "$url"
         chmod +x "$dst"
     fi
