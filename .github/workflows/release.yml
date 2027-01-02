@@ -24,11 +24,11 @@ jobs:
             libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libxcb-cursor0 \
             libfontconfig1 libfreetype6 qpdf patchelf fuse libfuse2 appstream
 
-      - name: Install Qt 6.7 LTS (with QtPdf, QtSvg, QtWayland)
+      - name: Install Qt 6.7 LTS (with QtPdf)
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.7.3'
-          modules: 'qtsvg qtpdf qtwayland'
+          modules: 'qtpdf'
 
       - name: Build universal AppImage + zsync
         run: |
