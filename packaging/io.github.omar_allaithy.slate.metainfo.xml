@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.omar_allaithy.slate</id>
+  <name>Slate</name>
+  <summary>Native C++20/Qt6 infinite whiteboard and PDF annotator</summary>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.omar_allaithy">
+    <name>Omar Allaithy</name>
+  </developer>
+  <url type="homepage">https://github.com/qntrch/Slate</url>
+  <url type="bugtracker">https://github.com/qntrch/Slate/issues</url>
+  <url type="vcs-browser">https://github.com/qntrch/Slate</url>
+  <launchable type="desktop-id">slate-whiteboard.desktop</launchable>
+  <provides>
+    <binary>slate</binary>
+    <mediatype>application/x-slate-board</mediatype>
+  </provides>
+  <description>
+    <p>
+      Slate is a fast, native Linux digital whiteboard and PDF annotator built with C++20 and Qt6.
+      Designed for graphics tablets, styluses, and laptop workflows, it pairs low-latency pressure
+      and tilt-sensitive handwriting with multi-tab PDF annotation and region snipping.
+    </p>
+    <ul>
+      <li>Multi-tab workspace integrated in a Chrome-style frameless title bar with low-RAM lazy PDF loading</li>
+      <li>Region Snip tool and multi-page PDF sending across boards</li>
+      <li>Fluid pressure/tilt variable-width ink ribbons, isotropic stabilizer, and draw-and-hold shape snapping</li>
+      <li>Interactive rotation handles, inline image cropping, and 2D/3D coordinate graph tools</li>
+      <li>Lossless .slate v4 archives and smart vector PDF, PNG, and SVG export with print-safe ink adaptation</li>
+    </ul>
+  </description>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Slate dark canvas with custom tabbed title bar and floating dock</caption>
+      <image>https://raw.githubusercontent.com/qntrch/Slate/main/docs/screenshots/slate-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>PDF annotation with sidebar thumbnails, search, and snip workflow</caption>
+      <image>https://raw.githubusercontent.com/qntrch/Slate/main/docs/screenshots/slate-pdf-annotate.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>Graphics</category>
+    <category>Office</category>
+    <category>Education</category>
+  </categories>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.0.0" date="2027-01-02" />
+  </releases>
+</component>

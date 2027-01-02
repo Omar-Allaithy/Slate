@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QJsonObject>
 #include <QPainterPath>
+#include <QPointF>
 #include <QRectF>
 #include <QSet>
 #include <QString>
@@ -42,6 +43,7 @@ struct BoardItem {
 
     // Note / Text / Image common geometry
     double x = 0.0, y = 0.0, w = 210.0, h = 190.0;
+    double rotation = 0.0;  // clockwise degrees around unrotated item center
     QString text;
     QString bgColor = "#FEF08A";
     QString textColor = "#713F12";
@@ -67,7 +69,10 @@ struct BoardItem {
 
     void invalidateGeometry() const;
     QRectF boundingRect() const;
+    QRectF unrotatedTightBounds() const;
     QRectF tightBounds() const;
+    QPointF rotationCenter() const;
+    void rotateAround(const QPointF& pivot, double deltaDeg);
     const QPainterPath& ensureSplinePath(bool smooth) const;
     const QPainterPath& ensureRibbonPath(bool smooth, bool usePressure, bool useTilt, double pressureGamma = 1.0) const;
     bool hasVariableWidth(bool usePressure, bool useTilt) const;

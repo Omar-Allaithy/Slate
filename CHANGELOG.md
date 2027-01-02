@@ -3,6 +3,25 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] - 2027-01-02
+
+### Added
+- **Chrome-Style Custom Frameless Title Bar & Multi-Tab Workspace:** Integrated document tabs (`Ctrl+T`, `Ctrl+W`, `Ctrl+Tab`, `Ctrl+1..9`) directly into a custom frameless title bar (`SlateTitleBar`) with minimize, maximize/restore, close, edge resize, and a fullscreen tab switcher menu (`Tabs ▾`). Configurable visibility in Settings (`Only when 2+ tabs are open` default, or `Always visible`).
+- **Low-RAM Multi-Tab PDF Engine:** Only the active tab retains a live `QPdfDocument` and tile/thumbnail caches; background tabs hold compact `BoardState` snapshots without duplicating disk PDFs and lazily reload on tab switch.
+- **Region Snip Tool (`X`) & PDF Page Sender:** Drag a selection rectangle on any canvas or PDF page to copy crisp `2.0x` PNG output to clipboard and send directly to any open tab or a new scratchpad tab (`switch_tab_on_send` configurable in Settings). Multi-select pages in the PDF Navigator sidebar or Document popover to send full annotated pages across tabs.
+- **Selection Rotation & 90° Action:** Interactive top-center rotation handle on all selections (`Shift` `15°` snap + degree readout pill), plus one-click `90°` rotate button and full `.slate` v4 & SVG `transform="rotate(...)"` persistence.
+- **Inline Image Crop (`Crop`):** Interactive edge/corner crop overlay with rule-of-thirds guides, draggable selection frame, rotated-frame preservation, `Enter`/`Apply Crop`, and full Undo support.
+- **Cross-Distro Linux Packaging & Metadata:** Full `linuxdeploy-plugin-qt` self-contained AppImage bundling (`Qt6Pdf`, `Qt6Svg`, Wayland/XCB plugins, `qpdf`), `AppStream` metainfo + multi-resolution hicolor icons, CMake CPack `.deb`/`.rpm`/`.tar.gz` targets, updated Arch `PKGBUILD`, and automated GitHub Actions CI & release workflows.
+
+### Changed
+- **Isotropic 2D Handwriting Stabilizer (`0%` Default):** Upgraded One-Euro smoothing to use coupled 2D speed (`hypot(vx, vy)`) across both axes so diagonal lines stay straight without XY phase wiggle, and defaulted `stroke_stabilizer` to `0%`.
+- **Clean Snip & Drag Caching:** Separated `dragBackdropCache_` from moved/rotated selections and avoided redundant tab-bar rebuilds during pointer motion for silky dragging even on hi-res image + multi-tab PDF boards.
+
+### Fixed
+- **PDF Sidebar Scroll Thumbnails:** Fixed thumbnail viewport row probing across multi-column `IconMode` grids with scrollbar-ratio fallback so scrolled pages always render immediately without clicking first.
+- **Tool Properties Drawer & Centered Snip Placement:** Suppressed empty drawer pill when switching to `Snip`, added missing `snip.svg` resource alias, and centered snipped images/pages on new scratchpad tabs.
+- **4K/Large Board Export & Test Hardening:** Unified rotation persistence in `.slate` v4 image entries and verified aspect ratios across `A3`, `16:9`, `4:3`, `1:1 Square`, and custom page sizes plus stress RSS & frame latency (`31/31` unit & integration tests passing).
+
 ## [0.9.0] - 2027-01-02
 
 ### Added

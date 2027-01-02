@@ -4,7 +4,7 @@
 
 # Slate
 
-**Native C++20 / Qt6 infinite whiteboard and PDF annotator for Linux.**
+**Native C++20 / Qt6 infinite whiteboard, multi-tab workspace, and PDF annotator for Linux.**
 
 [![Release](https://img.shields.io/github/v/release/qntrch/Slate?style=flat-square&color=3B82F6&label=release)](https://github.com/qntrch/Slate/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Linux%20(x86__64)-18181B?style=flat-square)](#download--install)
@@ -21,24 +21,24 @@
 ## Preview
 
 <p align="center">
-  <img src="docs/screenshots/slate-dark.png" alt="Slate Dark Infinite Canvas" width="100%" />
+  <img src="docs/screenshots/slate-dark.png" alt="Slate v1.0 Dark Canvas with Multi-Tab Titlebar" width="100%" />
 </p>
-<p align="center"><em>Dark infinite canvas with animated tool drawer, filled shapes, pressure-sensitive ink, highlighter, and sticky notes.</em></p>
+<p align="center"><em>Chrome-style tabbed title bar, fluid pressure/tilt ink, 3D coordinate axes, rotation handle, sticky notes, and quick favorite slots.</em></p>
 
 <p align="center">
-  <img src="docs/screenshots/slate-pdf-annotate.png" alt="Slate PDF Annotation and Page Management" width="100%" />
+  <img src="docs/screenshots/slate-pdf-annotate.png" alt="Slate PDF Annotation, Navigator Sidebar & Multi-Tab Study" width="100%" />
 </p>
-<p align="center"><em>PDF annotation in PDF Only mode with page management (+ Blank, reorder, delete), synced Page HUD, and vector export.</em></p>
+<p align="center"><em>PDF Navigator sidebar (Thumbnails, Outline, Search), PDF-only focused layout, region snipping, and true vector overlay export.</em></p>
 
 <table>
   <tr>
     <td width="56%" align="center">
-      <img src="docs/screenshots/slate-light-pages.png" alt="Slate Light Theme Continuous A4 Pages" width="100%" />
-      <br /><em>Light theme — Continuous A4 ruled pages with 8-handle resize &amp; contextual selection bar</em>
+      <img src="docs/screenshots/slate-light-pages.png" alt="Slate Light Theme Continuous Cornell Notes & Pinned Ribbon" width="100%" />
+      <br /><em>Light theme — Continuous Cornell paper, 4-edge dockable toolbar + pinned properties ribbon, and selection rotation</em>
     </td>
     <td width="44%" align="center">
-      <img src="docs/screenshots/slate-settings.png" alt="Slate Tabbed Settings Dialog" width="100%" />
-      <br /><em>5-tab Settings — Document defaults, Drawing &amp; Tools, Tablet &amp; Pen, Appearance, and Tool Palettes</em>
+      <img src="docs/screenshots/slate-settings.png" alt="Slate 5-Tab Settings Dialog" width="100%" />
+      <br /><em>5-tab Settings — Defaults, Workspace &amp; Tabs, Ink &amp; Tablet tuning, Palettes, and Stylus/Pad binding</em>
     </td>
   </tr>
 </table>
@@ -47,46 +47,28 @@
 
 ## Features
 
-### Drawing & Ink
-- **Pen (`P`)**: Pressure-sensitive (`QTabletEvent`) smooth quadratic Bézier strokes with solid, dashed, and dotted styles plus opacity control.
-- **Highlighter (`H`)**: Independent color palette and wide stroke presets (`20–64 px`) with flat caps and translucent rendering.
-- **Rainbow Pen & Laser Pointer (`K`)**: Smooth tapered laser trail with configurable fade duration (`250–1500 ms`).
-- **Eraser (`E`)**:
-  - **Total Mode**: Deletes whole items with optional smooth fade preview.
-  - **Partial Mode**: Slices only the touched portion of strokes cleanly, preserving colors and pressure.
-  - Auto-switches on stylus eraser tip and barrel button.
-- **Draw-and-Hold Shape Snapping**: Pause your stylus or mouse for `380 ms` at the end of a stroke to snap hand-drawn lines, circles/ellipses, squares/rectangles, and triangles into crisp vector shapes.
+### Writing Engine & Smart Tools
+- **Pen (`P`) & Highlighter (`H`)**: Variable-width cubic Bézier ribbons (`QTabletEvent`) with configurable **Pressure Sensitivity** (`Soft / Balanced / Firm`), **Tilt Sensitivity** (up to `±60°`), predictive nib tip, isotropic 2D One-Euro stabilization (`0%` default), and solid/dashed/dotted styles + **Rainbow Ink**.
+- **Quick Favorite Pen Slots Bar**: Pin up to 8 pen/highlighter presets along the bottom bar and cycle them via click or tablet button action.
+- **Eraser (`E`)**: Whole-item or **Partial Mode** stroke slicing plus auto-switching on physical stylus eraser tail or barrel buttons.
+- **Draw-and-Hold Shape Snapping**: Pause `380 ms` after drawing a stroke to snap into sharp rectangles, ellipses, triangles, lines, arrows, or straight highlighter lines.
+- **Insert Vertical Space (`G`)**: Drag vertically to insert or collapse whitespace across all strokes, shapes, notes, and images below the guide line.
 
-### Shapes, Coordinate Axes, Notes, Text & Images
-- **Unified Shape Tool (`R`) & Dropdown**: All shapes grouped under one **Shapes** button that remembers your last-used shape and switches via dropdown (`R` / `O` / `D` / `L` / `A` or **Cycle Tool Color / Shape** button action):
-  - **Vector Shapes**: Sharp-cornered Rectangle/Square, Circle/Ellipse, Triangle, Diamond, Line, and Arrow, with optional `Shift` aspect/angle lock and **Fill Color** swatches + custom RGBA picker.
-  - **2D & 3D Coordinate Axes**: Interactive drag-to-size **2D Axes** (`+X / -X / +Y / -Y`) and **3D Axes** (`+X / -X / +Y / -Y / +Z / -Z`) from a shared origin, with individually erasable axis arms.
-- **Graphics Tablet & Pen Customization**:
-  - Auto-detects connected graphics tablets and express/stylus button counts via `sysfs` & `libwacom` (grayed out when disconnected).
-  - Customize every pen and tablet express button with **Temporary (Hold)** or **Toggle (Press)** modes, per-button **Nib Down Only** vs **Hover & Nib** protection, **Cycle Tool Color / Shape**, **Bind Key** shortcut recorder, and a toggle to leave control to your tablet driver.
-- **Inline Text (`T`) & Sticky Notes (`N`)**: Edit directly on the canvas at any zoom (`Ctrl+Enter` to commit, `Esc` to cancel) with customizable note colors, text sizes, and **Bold** toggle.
-- **Images (`I`)**: Drag-and-drop or insert PNG/JPEG/WebP images with live opacity control (`10–100%`).
+### Multi-Tab Workspace, Region Snip & Chrome Title Bar
+- **Frameless Chrome-Style Title Bar & Document Tabs**: Built-in window controls, edge resize, and integrated board tabs (`Ctrl+T` new tab, `Ctrl+W` close, `Ctrl+Tab` / `Ctrl+1..9` switch) hidden cleanly on single boards by default (`Multi-tab` vs `Always` configurable in Settings), plus a fullscreen `Tabs ▾` popup switcher.
+- **Low-RAM Tab Architecture**: Only the active tab keeps a live `QPdfDocument` and tile/thumbnail caches; inactive PDF tabs automatically unload heavy buffers and lazily reload on tab switch.
+- **Region Snip Tool (`X`) & Page-to-Tab Capture**: Drag a box anywhere on a PDF or canvas to copy a crisp `2.0x` PNG to the clipboard and send it directly into another tab or a fresh centered scratchpad board. Right-click or multi-select thumbnails in the PDF Navigator sidebar to send full annotated pages across tabs.
 
-### Selection & Manipulation
-- **Marquee & Freeform Lasso (`S` / `V`)**: Requires `>= 80%` item coverage so partial grazes are not accidentally selected.
-- **Multi-Select & Hotkeys**: `Shift+Click` to toggle items, `Ctrl+A` to select all unlocked items, `Esc` to cancel/deselect, and `1–8` for quick palette color switching.
-- **8-Handle Transform**: Drag anywhere inside the selection box to move; use corners to resize proportionally (`Shift` for free aspect) or edge midpoints to stretch freely.
-- **Contextual Selection Bar**: Quick recolor swatches, Duplicate (`Ctrl+D`), Bring to Front, Send to Back, and Delete.
+### Shapes, Images, Notes & Transform Controls
+- **Unified Shape Tool (`R`)**: Sharp-corner Rectangle/Square, Ellipse/Circle, Triangle, Diamond, Line, Arrow, interactive drag-to-size **2D & 3D Coordinate Axes**, and RGBA fill swatches.
+- **Selection Rotation & 8-Handle Resize**: Drag corners/edges to resize (`Shift` for free aspect) or drag the top stem **Rotate** knob (`Shift` `15°` snapping + live degree readout), plus one-click `90°` rotate.
+- **Inline Image Crop & Opacity (`I`)**: Drag-and-drop or insert images, adjust opacity (`10–100%`), or enter interactive **Crop** mode directly on the canvas with rule-of-thirds guides.
+- **Inline Text (`T`) & Sticky Notes (`N`)**: Curated fonts, bold toggle, per-theme note palettes, and zoom-synced inline editing.
 
-### PDF Annotation & Page Management
-- **Background Loading & Zoom-Adaptive Rendering**: Large PDFs load asynchronously with a cancellable progress pill, and pages render on demand up to `3600 px` wide so zoomed-in text and math stay sharp.
-- **Page Management**: Insert blank pages (`+ Blank`), reorder pages (`↑` / `↓`, moving annotations with their page), or delete individual pages (`Del Page`) from **Document & Background**.
-- **Layout Modes**:
-  - With a PDF loaded: switch between **Infinite** (write freely around pages) and **PDF Only** (focused document view with no side space).
-  - Without a PDF: choose **Infinite**, **Continuous** (auto-expands as you write down), or **Fixed** (`+ Page` / `- Page`) across `A4`, `A3`, `A5`, `US Letter`, `US Legal`, `16:9`, and `4:3` formats.
-- **Synced Page Navigation**: Bottom-left `Page X / N` HUD tracks both arrow navigation, zooming, and right-scrollbar dragging.
-- **True Vector PDF Overlay Export (`Ctrl+E`)**: Preserves original PDF text and vectors via `qpdf` (including reordered, deleted, and inserted blank pages) and layers only your annotations on top.
-
-### Native Engine, Format & UI
-- **Fast C++20 / Qt6 Engine**: Uniform 512 px 2D spatial grid culling and cached item geometry for responsive panning and drawing on large boards.
-- **`.slate` v4 Project Format**: Standard PKZIP archive storing `board.json`, binary images, and the embedded source PDF so projects stay portable and self-contained (backward-compatible with v1–v3 `.slate` files).
-- **Full Exports**: Export full-board or paged **PNG** (up to `8192 px`), full-fidelity **SVG** (all shapes, strokes, multi-line text, and embedded images), and **PDF**.
-- **Customizable Workspace**: Dark and Light themes, custom Accent Color, Top/Bottom toolbar dock, configurable Pen Cursors (`Plus/Crosshair`, `Dot`, `Ring`, `System`), exact `5%` zoom steps, Zen Mode (`Alt+Z`), and Fullscreen (`F11`).
+### PDF Annotation & Smart Exports (`Ctrl+E`)
+- **PDF Navigator (`Ctrl+F`)**: Lazy-rendered thumbnail grid (multi-select ready), collapsible Outline/Bookmarks tree, full-text search with match stepping, and clickable internal/external links.
+- **Paper Templates & Layout Modes**: Switch between **Infinite**, **Continuous**, **Fixed**, or **PDF Only** across `Plain`, `Dots`, `Graph`, `Wide`, `Ruled`, `Margin`, `Cornell`, `Isometric`, and `Blueprint` paper on `A5/A4/A3/B5/Letter/Legal/Tabloid/16:9/4:3/1:1 Square` and **Custom** page sizes.
+- **Smart Vector Overlay & Contrast-Aware Export**: Preserves original PDF vectors via `qpdf` (with reordered, deleted, and blank pages), exports lossless `.slate` v4 PKZIP projects, full-fidelity **SVG**, high-DPI **PNG** (up to `8192 px`), and includes a live-preview print dialog that converts dark canvases to light paper while adapting only low-contrast ink.
 
 ---
 
@@ -94,19 +76,28 @@
 
 Grab prebuilt packages from [**Releases**](https://github.com/qntrch/Slate/releases/latest).
 
-### AppImage (Auto-Updatable)
-Download `Slate-0.7.0-x86_64.AppImage` and open it with **[Gear Lever](https://github.com/mijorus/gearlever)** (or any AppImageUpdate client).
-Update metadata (`gh-releases-zsync|qntrch|Slate|latest|Slate-*-x86_64.AppImage.zsync`) is embedded directly in the AppImage so Gear Lever detects and installs new GitHub releases automatically.
+### AppImage (Universal Linux · Auto-Updatable)
+Self-contained `Slate-1.0.0-x86_64.AppImage` bundles Qt6 (`Core`, `Gui`, `Widgets`, `Svg`, `Pdf`), Wayland & X11 plugins, and `qpdf` for vector PDF exports. Open with **[Gear Lever](https://github.com/mijorus/gearlever)** for automatic delta updates via `zsync`.
+
+### Debian / Ubuntu (`.deb`)
+```bash
+sudo apt install ./slate-whiteboard_1.0.0_amd64.deb
+```
+
+### Fedora / RHEL (`.rpm`)
+```bash
+sudo dnf install ./slate-whiteboard-1.0.0-1.x86_64.rpm
+```
 
 ### Arch Linux / CachyOS (`.pkg.tar.zst`)
 ```bash
-sudo pacman -U slate-whiteboard-0.7.0-1-x86_64.pkg.tar.zst
+sudo pacman -U slate-whiteboard-1.0.0-1-x86_64.pkg.tar.zst
 ```
 
-### Universal Tarball (`.tar.gz`)
+### Universal Source Tarball (`.tar.gz`)
 ```bash
-tar -xzf slate-0.7.0.tar.gz
-cd slate-0.7.0
+tar -xzf slate-whiteboard-1.0.0-source.tar.gz
+cd slate-whiteboard-1.0.0
 ./install.sh
 slate
 ```
@@ -117,14 +108,14 @@ slate
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
+ctest --test-dir build --output-on-failure
 ./build/slate
 ```
 
 ### Dependencies
 - C++20 compiler (`g++` / `clang++`), `cmake`, `ninja`
-- Qt6 (`qt6-base`, `qt6-svg`, `qt6-webengine` for `Qt6Pdf`)
-- `zlib`
-- `qpdf` (for vector PDF overlay export) and optional `ghostscript`
+- Qt6 (`qt6-base`, `qt6-svg`, `qt6-pdf` / `qt6-webengine` on Arch)
+- `zlib` and `qpdf` (optional `ghostscript` for size-optimized PDF exports)
 
 ---
 
@@ -132,17 +123,21 @@ cmake --build build -j$(nproc)
 
 | Key | Action |
 |---|---|
-| `S` / `V` | Select / Move / Resize |
+| `S` / `V` | Select / Move / Resize / Rotate |
 | `M` / `Space` | Pan Canvas |
 | `P` / `H` / `K` / `E` | Pen / Highlighter / Laser / Eraser |
-| `R` / `O` / `D` / `L` / `A` | Shapes & Arrows |
+| `G` / `X` | Insert Vertical Space / Region Snip |
+| `R` / `O` / `D` / `L` / `A` | Shapes, Circle, Diamond, Line, Arrow |
 | `N` / `T` / `I` | Sticky Note / Text / Image |
 | `1` – `8` | Quick Palette Color Switch |
-| `Ctrl+A` / `Esc` | Select All / Clear Selection |
+| `Ctrl+T` / `Ctrl+W` | New Tab / Close Tab |
+| `Ctrl+Tab` / `Ctrl+1..9` | Cycle or Jump Between Open Tabs |
+| `Ctrl+F` | Open PDF Navigator Search |
+| `Ctrl+A` / `Esc` | Select All / Clear Selection or Cancel |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` / `Ctrl+D` | Copy / Cut / Paste / Duplicate |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / Redo |
 | `Ctrl+S` / `Ctrl+O` | Save / Open `.slate` |
-| `Ctrl+E` | Export PDF |
+| `Ctrl+E` | Export PDF (Smart Preview Dialog) |
 | `Alt+Z` / `F11` | Zen Mode / Fullscreen |
 
 ---

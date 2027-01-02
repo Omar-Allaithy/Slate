@@ -9,6 +9,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QSaveFile>
+#include <QTransform>
 #include <QUuid>
 #include <QtEndian>
 #include <algorithm>
@@ -27,9 +28,7 @@ void BoardItem::invalidateGeometry() const {
     ribbonDirty = true;
 }
 
-QRectF BoardItem::tightBounds() const {
-    if (!boundsDirty) return cachedTightBounds;
-    QRectF tb;
+QRectF BoardItem::unrotatedTightBounds() const {
     switch (kind) {
         case Kind::Stroke: {
             if (!points.isEmpty()) {
@@ -41,9 +40,9 @@ QRectF BoardItem::tightBounds() const {
                     minY = std::min(minY, pt.y);
                     maxY = std::max(maxY, pt.y);
                 }
-                tb = QRectF(minX, minY, maxX - minX, maxY - minY);
+                return QRectF(minX, minY, maxX - minX, maxY - minY);
             }
-            break;
+            return {};
         }
         case Kind::Shape: {
             double minX = std::min(x1, x2), maxX = std::max(x1, x2);
@@ -64,13 +63,11 @@ QRectF BoardItem::tightBounds() const {
                 minY = y1 - std::max(ry, zy);
                 maxY = y1 + std::max(ry, zy);
             }
-            tb = QRectF(minX, minY, maxX - minX, maxY - minY);
-            break;
+            return QRectF(minX, minY, maxX - minX, maxY - minY);
         }
         case Kind::Note:
         case Kind::Image:
-            tb = QRectF(x, y, w, h);
-            break;
+            return QRectF(x, y, w, h);
         case Kind::Text: {
             QFont f;
             if (!fontFamily.isEmpty()) f.setFamily(fontFamily);
@@ -79,9 +76,71 @@ QRectF BoardItem::tightBounds() const {
             const QFontMetricsF fm(f);
             const QString sample = text.isEmpty() ? QStringLiteral("Ag") : text;
             const QRectF br = fm.boundingRect(QRectF(0, 0, 1e6, 1e6), Qt::AlignLeft | Qt::AlignTop, sample);
-            tb = QRectF(x, y, std::max(24.0, br.width() + 14.0), std::max(20.0, br.height() + 8.0));
-            break;
+            return QRectF(x, y, std::max(24.0, br.width() + 14.0), std::max(20.0, br.height() + 8.0));
         }
+    }
+    return {};
+}
+
+QPointF BoardItem::rotationCenter() const {
+    return unrotatedTightBounds().center();
+}
+
+void BoardItem::rotateAround(const QPointF& pivot, double deltaDeg) {
+    if (std::abs(deltaDeg) <= 1e-6) return;
+    const double rad = deltaDeg * (3.14159265358979323846 / 180.0);
+    const double c = std::cos(rad);
+    const double s = std::sin(rad);
+    auto rotPt = [&](double px, double py) -> QPointF {
+        const double dx = px - pivot.x();
+        const double dy = py - pivot.y();
+        return QPointF(pivot.x() + dx * c - dy * s,
+                       pivot.y() + dx * s + dy * c);
+    };
+
+    if (kind == Kind::Stroke) {
+        for (auto& pt : points) {
+            const QPointF np = rotPt(pt.x, pt.y);
+            pt.x = np.x();
+            pt.y = np.y();
+        }
+        invalidateGeometry();
+        return;
+    }
+    if (kind == Kind::Shape && (shapeType == "line" || shapeType == "arrow")) {
+        const QPointF np1 = rotPt(x1, y1);
+        const QPointF np2 = rotPt(x2, y2);
+        x1 = np1.x(); y1 = np1.y();
+        x2 = np2.x(); y2 = np2.y();
+        invalidateGeometry();
+        return;
+    }
+    const QPointF oldCenter = rotationCenter();
+    const QPointF newCenter = rotPt(oldCenter.x(), oldCenter.y());
+    const QPointF shift = newCenter - oldCenter;
+    if (kind == Kind::Shape) {
+        x1 += shift.x(); y1 += shift.y();
+        x2 += shift.x(); y2 += shift.y();
+    } else {
+        x += shift.x(); y += shift.y();
+    }
+    double norm = std::fmod(rotation + deltaDeg, 360.0);
+    if (norm > 180.0) norm -= 360.0;
+    if (norm <= -180.0) norm += 360.0;
+    rotation = (std::abs(norm) < 1e-6) ? 0.0 : norm;
+    invalidateGeometry();
+}
+
+QRectF BoardItem::tightBounds() const {
+    if (!boundsDirty) return cachedTightBounds;
+    QRectF tb = unrotatedTightBounds();
+    if (!tb.isNull() && std::abs(rotation) > 1e-4 && kind != Kind::Stroke) {
+        const QPointF ctr = tb.center();
+        QTransform xf;
+        xf.translate(ctr.x(), ctr.y());
+        xf.rotate(rotation);
+        xf.translate(-ctr.x(), -ctr.y());
+        tb = xf.mapRect(tb);
     }
     cachedTightBounds = tb;
     if (kind == Kind::Stroke) {
@@ -383,7 +442,13 @@ void BoardItem::translate(double dx, double dy) {
 
 const QImage& BoardItem::ensureImage() const {
     if (cachedImage.isNull() && !imageBytes.isEmpty()) {
-        cachedImage.loadFromData(imageBytes);
+        QImage raw;
+        if (raw.loadFromData(imageBytes)) {
+            cachedImage = (raw.format() == QImage::Format_ARGB32_Premultiplied ||
+                           raw.format() == QImage::Format_RGB32)
+                              ? std::move(raw)
+                              : raw.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        }
     }
     return cachedImage;
 }
@@ -427,6 +492,7 @@ QJsonObject BoardItem::toJson() const {
             o["width"] = width;
             o["opacity"] = opacity;
             o["style"] = style;
+            if (std::abs(rotation) > 1e-4) o["rotation"] = rotation;
             break;
         case Kind::Note:
             o["kind"] = "note";
@@ -435,6 +501,7 @@ QJsonObject BoardItem::toJson() const {
             o["bg_color"] = bgColor;
             o["text_color"] = textColor;
             o["font_size"] = fontSize;
+            if (std::abs(rotation) > 1e-4) o["rotation"] = rotation;
             break;
         case Kind::Text:
             o["kind"] = "text";
@@ -444,6 +511,7 @@ QJsonObject BoardItem::toJson() const {
             o["font_size"] = fontSize;
             o["bold"] = bold;
             if (!fontFamily.isEmpty()) o["font_family"] = fontFamily;
+            if (std::abs(rotation) > 1e-4) o["rotation"] = rotation;
             break;
         case Kind::Image:
             o["kind"] = "image";
@@ -451,6 +519,7 @@ QJsonObject BoardItem::toJson() const {
             if (pdfPageIndex >= 0) o["pdf_page_index"] = pdfPageIndex;
             if (!imageBytes.isEmpty()) o["data_b64"] = QString::fromLatin1(imageBytes.toBase64());
             o["opacity"] = opacity;
+            if (std::abs(rotation) > 1e-4) o["rotation"] = rotation;
             break;
     }
     return o;
@@ -490,6 +559,7 @@ std::shared_ptr<BoardItem> BoardItem::fromJson(const QJsonObject& obj) {
         it->width = obj["width"].toDouble(3.0);
         it->opacity = obj["opacity"].toDouble(1.0);
         it->style = obj["style"].toString("solid");
+        it->rotation = obj["rotation"].toDouble(0.0);
     } else if (k == "note") {
         it->kind = Kind::Note;
         it->x = obj["x"].toDouble();
@@ -500,6 +570,7 @@ std::shared_ptr<BoardItem> BoardItem::fromJson(const QJsonObject& obj) {
         it->bgColor = obj["bg_color"].toString("#FEF08A");
         it->textColor = obj["text_color"].toString("#713F12");
         it->fontSize = obj["font_size"].toInt(15);
+        it->rotation = obj["rotation"].toDouble(0.0);
     } else if (k == "text") {
         it->kind = Kind::Text;
         it->x = obj["x"].toDouble();
@@ -509,6 +580,7 @@ std::shared_ptr<BoardItem> BoardItem::fromJson(const QJsonObject& obj) {
         it->fontSize = obj["font_size"].toInt(22);
         it->bold = obj["bold"].toBool(false);
         it->fontFamily = obj["font_family"].toString();
+        it->rotation = obj["rotation"].toDouble(0.0);
     } else if (k == "image") {
         it->kind = Kind::Image;
         it->x = obj["x"].toDouble();
@@ -516,6 +588,7 @@ std::shared_ptr<BoardItem> BoardItem::fromJson(const QJsonObject& obj) {
         it->w = obj["w"].toDouble(240.0);
         it->h = obj["h"].toDouble(180.0);
         it->opacity = obj["opacity"].toDouble(1.0);
+        it->rotation = obj["rotation"].toDouble(0.0);
         it->pdfPageIndex = obj["pdf_page_index"].toInt(-1);
         const QString b64 = obj["data_b64"].toString();
         if (!b64.isEmpty()) {
@@ -829,6 +902,7 @@ bool saveSlateFile(const QString& path, const BoardState& state, QString* errOut
             obj["kind"] = "image";
             obj["x"] = it->x; obj["y"] = it->y; obj["w"] = it->w; obj["h"] = it->h;
             obj["opacity"] = it->opacity;
+            if (std::abs(it->rotation) > 1e-4) obj["rotation"] = it->rotation;
             if (it->pdfPageIndex >= 0 || state.lockedIds.contains(it->id)) {
                 obj["pdf_page_index"] = it->pdfPageIndex;
             }
@@ -1159,6 +1233,12 @@ bool exportSvgFile(const QString& path, const BoardState& stateIn, QString* errO
 
     for (const auto& it : state.items) {
         if (!it) continue;
+        const bool hasRot = (it->kind != BoardItem::Kind::Stroke && std::abs(it->rotation) > 1e-4);
+        if (hasRot) {
+            const QPointF rc = it->rotationCenter();
+            svg += QString("  <g transform=\"rotate(%1 %2 %3)\">\n")
+                       .arg(it->rotation, 0, 'f', 2).arg(rc.x(), 0, 'f', 2).arg(rc.y(), 0, 'f', 2);
+        }
         if (it->kind == BoardItem::Kind::Stroke && it->points.size() >= 2) {
             if (it->penType == "rainbow") {
                 for (int i = 1; i < it->points.size(); ++i) {
@@ -1280,6 +1360,9 @@ bool exportSvgFile(const QString& path, const BoardState& stateIn, QString* errO
                 svg += QString("  <image x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" opacity=\"%5\" preserveAspectRatio=\"none\" href=\"%6\"/>\n")
                            .arg(it->x).arg(it->y).arg(it->w).arg(it->h).arg(it->opacity).arg(uri);
             }
+        }
+        if (hasRot) {
+            svg += "  </g>\n";
         }
     }
     svg += "</svg>\n";

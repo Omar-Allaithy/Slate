@@ -91,15 +91,22 @@ public:
     void pasteClipboard();
     void duplicateSelected();
     void recolorSelected(const QString& colorHex);
+    void rotateSelectedBy(double deltaDeg);
     void bringSelectedToFront();
     void sendSelectedToBack();
     void setSelectedImageOpacity(double opacity);
     double selectedImageOpacity() const;
     std::shared_ptr<BoardItem> singleSelectedImage() const;
+    bool isImageCropActive() const { return cropActive_; }
+    void startImageCrop();
+    bool applyImageCrop();
+    void cancelImageCrop();
 
-    // Insert / Import / Export
+    // Insert / Import / Export / Snip
     void insertImageBytes(const QByteArray& bytes, const QString& label = "Image");
     void insertImageFile(const QString& path);
+    QByteArray renderWorldRegionToPng(const QRectF& worldRect, double scale = 2.0, bool includeBackground = true) const;
+    QByteArray renderPdfPageItemToPng(int pageItemIdx, double scale = 1.75) const;
     bool importPdfNative(const QString& path, QString* errOut = nullptr);
     void importPdfAsync(const QString& path);
     void cancelAsyncTask();
@@ -120,9 +127,25 @@ public:
                                int pageIdx = -1, QString* captionOut = nullptr,
                                int* pageCountOut = nullptr) const;
 
-    // Serialization
-    BoardState snapshotState() const;
+    struct UndoSnapshot {
+        QVector<std::shared_ptr<BoardItem>> items;
+        QSet<QString> lockedIds;
+        QVector<double> pageOffsets;
+        int pageCount = 1;
+        int currentPageIdx = 0;
+        QString layoutMode = "infinite";
+    };
+
+    struct TabUndoState {
+        QVector<UndoSnapshot> undoStack;
+        QVector<UndoSnapshot> redoStack;
+    };
+
+    // Serialization & tab state swapping
+    BoardState snapshotState(bool includePdfBytes = true) const;
     void restoreState(const BoardState& state);
+    TabUndoState snapshotUndoRedo() const;
+    void restoreTabState(const BoardState& state, int restorePageIdx, const TabUndoState& hist);
 
     // Public state (mirrors Python SlateCanvas cleanly)
     QVector<std::shared_ptr<BoardItem>> items;
@@ -170,7 +193,7 @@ public:
     bool pressureSensitivity = true;
     bool tiltSensitivity = true;
     bool smoothInk = true;
-    double strokeStabilizer = 0.45;  // 0.0..1.0 adaptive One-Euro stabilization
+    double strokeStabilizer = 0.0;  // 0.0..1.0 isotropic 2D One-Euro stabilization
     double pressureGamma = 1.0;      // <1.0 soft, 1.0 balanced, >1.0 firm
     bool inkPrediction = true;       // velocity lookahead tail while drawing
     bool shapeSnap = true;
@@ -208,6 +231,8 @@ signals:
     void asyncTaskStarted(const QString& label);
     void asyncTaskFinished(bool ok, const QString& message);
     void inlineEditActive(bool active);
+    void regionSnipped(const QByteArray& pngBytes, const QSizeF& worldSize);
+    void imageCropModeChanged(bool active);
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -229,7 +254,7 @@ protected:
     bool eventFilter(QObject* obj, QEvent* event) override;
 
 private:
-    enum class ResizeCorner { None, TopLeft, TopRight, BottomLeft, BottomRight, Top, Bottom, Left, Right };
+    enum class ResizeCorner { None, TopLeft, TopRight, BottomLeft, BottomRight, Top, Bottom, Left, Right, Rotate };
 
     void paintPatternInWorldRect(QPainter& p, const QRectF& rect, bool isPageSheet = false) const;
     void paintPatternWithConfig(QPainter& p, const QRectF& rect, const QString& pat,
@@ -243,7 +268,8 @@ private:
     QPdfLink pdfLinkAtWorldPos(const QPointF& worldPos) const;
     bool activatePdfLink(const QPdfLink& link);
     void paintPdfSearchHighlights(QPainter& p, const QRectF& cullRect) const;
-    void paintLayerOrderedItems(QPainter& p, const QVector<int>& indices, const QRectF& cullRect, bool forExport) const;
+    void paintLayerOrderedItems(QPainter& p, const QVector<int>& indices, const QRectF& cullRect, bool forExport,
+                                const QSet<QString>* skipIds = nullptr) const;
     void paintLayerOrderedState(QPainter& p, const BoardState& st, const QRectF& cullRect, bool forExport) const;
     void rebuildPageOffsets();
     void detachLockedItems();
@@ -251,7 +277,7 @@ private:
     void invalidateStaticCache() const;
     void beginCameraMotion();
     void endCameraMotion();
-    void paintStaticScene(QPainter& p) const;
+    void paintStaticScene(QPainter& p, const QSet<QString>* skipIds = nullptr) const;
     void applyCanvasWorldTransform(QPainter& p, bool withPageClip) const;
     void resetInkFilter(const QPointF& worldPos, double pressure, double tilt);
     StrokePoint filterInkSample(const QPointF& rawWorld, double rawPressure, double rawTilt);
@@ -283,15 +309,11 @@ private:
     void startInlineEdit(const std::shared_ptr<BoardItem>& item, bool isNew = false);
     void commitInlineEdit(bool cancel = false);
     void syncInlineEditorGeometry();
-
-    struct UndoSnapshot {
-        QVector<std::shared_ptr<BoardItem>> items;
-        QSet<QString> lockedIds;
-        QVector<double> pageOffsets;
-        int pageCount = 1;
-        int currentPageIdx = 0;
-        QString layoutMode = "infinite";
-    };
+    std::shared_ptr<BoardItem> activeCropImage() const;
+    QPointF worldToCropUV(const BoardItem& img, const QPointF& worldPos) const;
+    QPointF cropUVToScreen(const BoardItem& img, const QPointF& uv) const;
+    ResizeCorner hitTestCropHandle(const QPointF& screenPos, bool* insideBodyOut = nullptr) const;
+    void paintCropOverlay(QPainter& p) const;
 
     struct ResizeTarget {
         std::shared_ptr<BoardItem> live;
@@ -331,7 +353,37 @@ private:
             return xPrev;
         }
     };
-    OneEuroAxis filterX_, filterY_, filterPressure_, filterTilt_;
+    struct OneEuroPoint2D {
+        bool init = false;
+        double xPrev = 0.0, yPrev = 0.0;
+        double dxPrev = 0.0, dyPrev = 0.0;
+        void reset() { init = false; xPrev = 0.0; yPrev = 0.0; dxPrev = 0.0; dyPrev = 0.0; }
+        QPointF filter(const QPointF& pt, double dt, double minCutoff, double beta, double dCutoff = 1.0) {
+            if (!init) {
+                init = true;
+                xPrev = pt.x(); yPrev = pt.y();
+                dxPrev = 0.0; dyPrev = 0.0;
+                return pt;
+            }
+            const double clampedDt = std::clamp(dt, 0.004, 0.08);
+            auto alpha = [](double t, double cutoff) {
+                const double tau = 1.0 / (2.0 * 3.14159265358979323846 * std::max(0.1, cutoff));
+                return 1.0 / (1.0 + tau / t);
+            };
+            const double da = alpha(clampedDt, dCutoff);
+            const double vx = (pt.x() - xPrev) / clampedDt;
+            const double vy = (pt.y() - yPrev) / clampedDt;
+            dxPrev = dxPrev + da * (vx - dxPrev);
+            dyPrev = dyPrev + da * (vy - dyPrev);
+            const double speed = std::hypot(dxPrev, dyPrev);
+            const double a = alpha(clampedDt, minCutoff + beta * speed);
+            xPrev = xPrev + a * (pt.x() - xPrev);
+            yPrev = yPrev + a * (pt.y() - yPrev);
+            return QPointF(xPrev, yPrev);
+        }
+    };
+    OneEuroPoint2D filterPos2D_;
+    OneEuroAxis filterPressure_, filterTilt_;
     qint64 filterLastMs_ = 0;
     QPointF prevFilteredWorld_;
     QPointF strokeVelWorldPerMs_;
@@ -349,6 +401,8 @@ private:
     mutable int cachedScenePages_ = -1;
 
     mutable QPixmap motionCache_;
+    mutable QPixmap dragBackdropCache_;
+    mutable QSet<QString> dragCacheIds_;
     mutable QPointF motionCacheOffset_;
     mutable double motionCacheZoom_ = 0.0;
     mutable int motionCacheItems_ = -1;
@@ -384,6 +438,21 @@ private:
     QRectF resizeStartRect_;
     QVector<ResizeTarget> resizeStartItems_;
     bool resizeUndoPushed_ = false;
+    QPointF rotatePivot_;
+    double rotateStartAngleDeg_ = 0.0;
+    double rotateCurrentDeltaDeg_ = 0.0;
+
+    bool snipActive_ = false;
+    QPointF snipStartScreen_;
+    QPointF snipEndScreen_;
+
+    bool cropActive_ = false;
+    QString cropItemId_;
+    QRectF cropNormRect_{0.0, 0.0, 1.0, 1.0};
+    ResizeCorner cropDragHandle_ = ResizeCorner::None;
+    bool cropDraggingInside_ = false;
+    QPointF cropDragStartUV_;
+    QRectF cropStartNormRect_;
 
     bool spacingActive_ = false;
     double spacerAnchorY_ = 0.0;

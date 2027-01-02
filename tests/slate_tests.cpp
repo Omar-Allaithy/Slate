@@ -3053,6 +3053,624 @@ private slots:
         QVERIFY2(p.green() > 160 && p.red() < 80, "Settled zoom render must crisp-render vector stroke");
     }
 
+    void testIsotropicStabilizerAndDefaultZero() {
+        QSettings qs("Slate", "SlateWhiteboard");
+        qs.clear();
+        qs.sync();
+
+        SlateCanvas canvas(darkTheme());
+        QCOMPARE(canvas.strokeStabilizer, 0.0);
+
+        SlateMainWindow win;
+        QCOMPARE(win.canvas->strokeStabilizer, 0.0);
+        SlateSettingsDialog dlg(win.prefs, win.theme, TabletDeviceInfo{}, &win);
+        auto* stabSl = dlg.findChild<QSlider*>("strokeStabilizerSlider");
+        auto* tabMode = dlg.findChild<QComboBox*>("tabBarModeCombo");
+        auto* switchSend = dlg.findChild<QCheckBox*>("switchTabOnSendCheck");
+        QVERIFY(stabSl != nullptr && tabMode != nullptr && switchSend != nullptr);
+        QCOMPARE(stabSl->value(), 0);
+        QVERIFY(switchSend->isChecked());
+
+        // Coupled 2D One-Euro filter preserves straight diagonals without S-curve XY phase wiggle
+        canvas.resize(800, 600);
+        canvas.offset = QPointF(0, 0);
+        canvas.zoom = 1.0;
+        canvas.tool = "pen";
+        canvas.penKind = "pen";
+        canvas.strokeStabilizer = 0.45;
+
+        const QPointF p0(80.0, 120.0);
+        const QPointF dir(400.0, 260.0);
+        const double len = std::hypot(dir.x(), dir.y());
+        QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, p0.toPoint());
+        for (int i = 1; i <= 18; ++i) {
+            const double t = i / 18.0;
+            const QPoint pt((p0 + dir * t).toPoint());
+            QTest::mouseMove(&canvas, pt);
+            QTest::qWait(8);
+        }
+        QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, (p0 + dir).toPoint());
+
+        QVERIFY(!canvas.items.isEmpty());
+        const auto st = canvas.items.last();
+        QVERIFY(st->kind == BoardItem::Kind::Stroke && st->points.size() >= 6);
+        double maxPerpDev = 0.0;
+        for (const auto& sp : st->points) {
+            const double dx = sp.x - p0.x();
+            const double dy = sp.y - p0.y();
+            const double cross = std::abs(dx * dir.y() - dy * dir.x()) / len;
+            maxPerpDev = std::max(maxPerpDev, cross);
+        }
+        // Integer mouse coords contribute <= 0.71 px rounding; isotropic filter adds 0 wiggle
+        QVERIFY2(maxPerpDev < 1.25, qPrintable(QString("Expected straight diagonal, max dev=%1").arg(maxPerpDev)));
+    }
+
+    void testSelectionRotationJsonAndSvg() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        SlateCanvas canvas(darkTheme());
+        canvas.resize(900, 650);
+        canvas.offset = QPointF(0, 0);
+        canvas.zoom = 1.0;
+
+        auto rect = std::make_shared<BoardItem>();
+        rect->kind = BoardItem::Kind::Shape;
+        rect->shapeType = "rect";
+        rect->x1 = 200; rect->y1 = 200; rect->x2 = 340; rect->y2 = 260;
+        rect->color = "#38BDF8";
+        rect->fillColor = "#1D4ED8";
+        canvas.items.append(rect);
+
+        auto note = std::make_shared<BoardItem>();
+        note->kind = BoardItem::Kind::Note;
+        note->x = 400; note->y = 200; note->w = 120; note->h = 80;
+        note->text = "RotTest";
+        canvas.items.append(note);
+
+        canvas.selectedIds = {rect->id};
+        canvas.rotateSelectedBy(45.0);
+        QVERIFY(std::abs(rect->rotation - 45.0) < 0.01);
+
+        // Unrotated height was 60, diagonal after 45° rotation expands significantly
+        const QRectF tb = rect->tightBounds();
+        QVERIFY(tb.height() > 110.0);
+
+        // Save/load .slate roundtrip preserves rotation
+        const QString slatePath = dir.filePath("rot.slate");
+        QVERIFY(saveSlateFile(slatePath, canvas.snapshotState()));
+        BoardState loaded;
+        QVERIFY(loadSlateFile(slatePath, loaded));
+        QCOMPARE(loaded.items.size(), 2);
+        QVERIFY(std::abs(loaded.items[0]->rotation - 45.0) < 0.01);
+
+        // SVG export includes SVG rotate transform
+        const QString svgPath = dir.filePath("rot.svg");
+        QVERIFY(exportSvgFile(svgPath, loaded));
+        QFile sf(svgPath);
+        QVERIFY(sf.open(QIODevice::ReadOnly));
+        const QString svgTxt = QString::fromUtf8(sf.readAll());
+        QVERIFY(svgTxt.contains("transform=\"rotate(45.00"));
+
+        // Undo restores rotation back to 0
+        canvas.undo();
+        QVERIFY(std::abs(canvas.items[0]->rotation) < 0.01);
+
+        // Interactive Rotate handle drag with Shift 15° snap
+        canvas.tool = "select";
+        auto liveNote = canvas.items[1];
+        QVERIFY(liveNote != nullptr);
+        canvas.selectedIds = {liveNote->id};
+        const QRectF nWb = liveNote->tightBounds();
+        const QPoint rotHandleScreen(qRound(nWb.center().x()), qRound(nWb.top() - 4 - 28));
+        QTest::mousePress(&canvas, Qt::LeftButton, Qt::ShiftModifier, rotHandleScreen);
+        // Drag 90° clockwise to the right side of pivot
+        const QPoint rightOfPivot(qRound(nWb.center().x() + 80), qRound(nWb.center().y()));
+        QTest::mouseMove(&canvas, rightOfPivot);
+        QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::ShiftModifier, rightOfPivot);
+        QVERIFY2(std::abs(liveNote->rotation - 90.0) < 1.0,
+                 qPrintable(QString("Expected 90° snapped rotation, got %1").arg(liveNote->rotation)));
+    }
+
+    void testInlineImageCropAndRotate() {
+        QImage quad(80, 80, QImage::Format_ARGB32);
+        quad.fill(QColor("#EF4444")); // Red everywhere except bottom-right quadrant blue
+        for (int y = 40; y < 80; ++y) {
+            for (int x = 40; x < 80; ++x) {
+                quad.setPixelColor(x, y, QColor("#2563EB"));
+            }
+        }
+        QByteArray pngBytes;
+        {
+            QBuffer buf(&pngBytes);
+            buf.open(QIODevice::WriteOnly);
+            QVERIFY(quad.save(&buf, "PNG"));
+        }
+
+        SlateCanvas canvas(darkTheme());
+        canvas.resize(800, 600);
+        canvas.offset = QPointF(0, 0);
+        canvas.zoom = 1.0;
+        canvas.insertImageBytes(pngBytes, "quad");
+        auto imgItem = canvas.singleSelectedImage();
+        QVERIFY(imgItem != nullptr);
+        imgItem->x = 100; imgItem->y = 100; imgItem->w = 80; imgItem->h = 80;
+        imgItem->invalidateGeometry();
+
+        // Enter crop mode and drag BottomRight handle to center (keep top-left red quadrant only)
+        canvas.startImageCrop();
+        QVERIFY(canvas.isImageCropActive());
+        const QPoint brHandle(180, 180);
+        const QPoint centerPt(140, 140);
+        QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, brHandle);
+        QTest::mouseMove(&canvas, centerPt);
+        QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, centerPt);
+
+        QVERIFY(canvas.applyImageCrop());
+        QVERIFY(!canvas.isImageCropActive());
+        QCOMPARE(imgItem->cachedImage.width(), 40);
+        QCOMPARE(imgItem->cachedImage.height(), 40);
+        QVERIFY(imgItem->w <= 42.0 && imgItem->h <= 42.0);
+        const QColor c = imgItem->cachedImage.pixelColor(35, 35);
+        QVERIFY2(c.red() > 180 && c.blue() < 80, "Cropped region should contain only red quadrant");
+
+        // Rotate 90° and Undo
+        canvas.rotateSelectedBy(90.0);
+        imgItem = canvas.singleSelectedImage();
+        QVERIFY(imgItem != nullptr);
+        QVERIFY(std::abs(imgItem->rotation - 90.0) < 0.01);
+        canvas.undo();
+        QCOMPARE(canvas.items.size(), 1);
+        QVERIFY(std::abs(canvas.items[0]->rotation) < 0.01);
+        canvas.undo(); // Undo crop restores 80x80
+        QCOMPARE(canvas.items.size(), 1);
+        QCOMPARE(canvas.items[0]->ensureImage().width(), 80);
+    }
+
+    void testMultiTabLeanPdfSwitching() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pdfPath = dir.filePath("multipage.pdf");
+        {
+            QPdfWriter writer(pdfPath);
+            writer.setPageSize(QPageSize(QPageSize::A4));
+            QPainter p(&writer);
+            p.setFont(QFont("Sans", 24));
+            p.drawText(QRect(100, 100, 600, 200), Qt::AlignLeft, "Homework Page 1");
+            writer.newPage();
+            p.drawText(QRect(100, 100, 600, 200), Qt::AlignLeft, "Homework Page 2");
+            p.end();
+        }
+
+        SlateMainWindow win;
+        win.resize(1200, 780);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+
+        QCOMPARE(win.tabCount(), 1);
+        QVERIFY(win.canvas->importPdfNative(pdfPath));
+        win.canvas->jumpToPage(1);
+
+        // Add ink note on PDF Tab 0 (Page 2)
+        auto ink = std::make_shared<BoardItem>();
+        ink->kind = BoardItem::Kind::Stroke;
+        ink->color = "#F43F5E";
+        ink->width = 5.0;
+        ink->points = {{200, 1200, 0.7}, {320, 1200, 0.7}};
+        win.canvas->pushUndo();
+        win.canvas->items.append(ink);
+        QVERIFY(win.canvas->hasLivePdfDoc());
+
+        // Single tab defaults to hidden tabBar ("multi") inside custom title bar; appears on 2+ tabs, hides on close
+        auto* titleBar = win.findChild<QWidget*>("customTitleBar");
+        auto* tabBar = win.findChild<QWidget*>("docTabBar");
+        auto* minBtn = win.findChild<QToolButton*>("titleMinBtn");
+        auto* maxBtn = win.findChild<QToolButton*>("titleMaxBtn");
+        auto* closeBtn = win.findChild<QToolButton*>("titleCloseBtn");
+        QVERIFY(titleBar != nullptr && titleBar->isVisible());
+        QVERIFY(minBtn && maxBtn && closeBtn);
+        QVERIFY(tabBar != nullptr);
+        QCOMPARE(win.tabCount(), 1);
+        QVERIFY(!tabBar->isVisible());
+
+        // Open Tab 2 scratchpad: active canvas drops live PDF so inactive tab holds zero live QPdfDocument
+        const int tab2 = win.addNewTab(true);
+        QCOMPARE(win.tabCount(), 2);
+        QCOMPARE(win.activeTabIndex(), tab2);
+        QVERIFY(!win.canvas->hasPdf());
+        QVERIFY(!win.canvas->hasLivePdfDoc());
+        QVERIFY(tabBar->isVisible());
+        QVERIFY2(tabBar->parentWidget() == titleBar && tabBar->geometry().bottom() <= titleBar->height(),
+                 "Tabs should live inside the Chrome-style custom title bar");
+
+        // Switch back to Tab 0: PDF doc & Page 2 & stroke restore cleanly
+        QVERIFY(win.switchToTab(0));
+        QCOMPARE(win.activeTabIndex(), 0);
+        QVERIFY(win.canvas->hasPdf());
+        QVERIFY(win.canvas->hasLivePdfDoc());
+        QCOMPARE(win.canvas->currentPageIdx, 1);
+        bool foundInk = false;
+        for (const auto& it : win.canvas->items) {
+            if (it && it->kind == BoardItem::Kind::Stroke) { foundInk = true; break; }
+        }
+        QVERIFY(foundInk);
+
+        // Closing Tab 2 hides tab bar again cleanly
+        QVERIFY(tabBar->isVisible());
+        QVERIFY(win.closeTab(1));
+        QCOMPARE(win.tabCount(), 1);
+        QVERIFY(!tabBar->isVisible());
+    }
+
+    void testSnipToolAndSendPdfPagesToTab() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pdfPath = dir.filePath("hw.pdf");
+        {
+            QPdfWriter writer(pdfPath);
+            writer.setPageSize(QPageSize(QPageSize::A4));
+            QPainter p(&writer);
+            p.fillRect(QRect(0, 0, 1200, 1600), QColor("#FFFFFF"));
+            p.fillRect(QRect(80, 80, 500, 300), QColor("#1D4ED8"));
+            writer.newPage();
+            p.fillRect(QRect(80, 80, 500, 300), QColor("#16A34A"));
+            p.end();
+        }
+
+        SlateMainWindow win;
+        win.resize(1200, 780);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+        QVERIFY(win.canvas->importPdfNative(pdfPath));
+        win.prefs["prompt_save_on_close"] = false;
+        win.prefs["switch_tab_on_send"] = true;
+
+        // 1. Multi-select send Pages 1 & 2 into a new scratch tab
+        QVERIFY(win.sendPdfPagesToTab({0, 1}, -1));
+        QCOMPARE(win.tabCount(), 2);
+        QCOMPARE(win.activeTabIndex(), 1);
+        QCOMPARE(win.canvas->items.size(), 2);
+        QVERIFY(win.canvas->items[0]->kind == BoardItem::Kind::Image);
+        QVERIFY(win.canvas->items[1]->kind == BoardItem::Kind::Image);
+        QVERIFY2(win.canvas->items[1]->y > win.canvas->items[0]->tightBounds().bottom(),
+                 "Sent pages must stack vertically without overlapping");
+
+        // 2. Verify Snip tool button renders visible scissors icon & Snip bar cleanly swaps Favorites bar
+        QToolButton* snipToolBtn = nullptr;
+        for (auto* b : win.findChildren<QToolButton*>()) {
+            if (b->toolTip().contains("Snip Area")) { snipToolBtn = b; break; }
+        }
+        QVERIFY(snipToolBtn != nullptr && !snipToolBtn->icon().isNull());
+        QVERIFY(!snipToolBtn->icon().pixmap(22, 22).isNull());
+        const QImage snipIconImg = makeIcon("snip", QColor("#F8FAFC"), 22).pixmap(22, 22).toImage();
+        int nonZeroAlpha = 0;
+        for (int y = 0; y < snipIconImg.height(); ++y) {
+            for (int x = 0; x < snipIconImg.width(); ++x) {
+                if (snipIconImg.pixelColor(x, y).alpha() > 10) ++nonZeroAlpha;
+            }
+        }
+        QVERIFY2(nonZeroAlpha > 20, "Snip icon SVG must render non-empty strokes");
+
+        QVERIFY(win.switchToTab(0));
+        // Clicking Snip twice or switching from open Pen drawer must never show an empty drawer oval
+        win.selectTool("pen", true);
+        win.selectTool("pen", true);
+        auto* toolDrawer = win.findChild<QWidget*>("toolPropsBar");
+        QVERIFY(toolDrawer && toolDrawer->isVisible());
+        win.selectTool("snip", false);
+        win.selectTool("snip", true);
+        QTest::qWait(180);
+        QVERIFY2(!toolDrawer->isVisible(), "Drawer must stay closed for Snip tool (no empty oval)");
+        const auto pages = win.canvas->pdfPageItems();
+        QVERIFY(!pages.isEmpty());
+        const QPointF topLeftScreen = win.canvas->worldToScreen(QPointF(pages[0]->x + 20, pages[0]->y + 20));
+        const QPointF botRightScreen = win.canvas->worldToScreen(QPointF(pages[0]->x + 260, pages[0]->y + 200));
+
+        QTest::mousePress(win.canvas, Qt::LeftButton, Qt::NoModifier, topLeftScreen.toPoint());
+        QTest::mouseMove(win.canvas, botRightScreen.toPoint());
+        QTest::mouseRelease(win.canvas, Qt::LeftButton, Qt::NoModifier, botRightScreen.toPoint());
+
+        auto* snipBar = win.findChild<QWidget*>("snipBar");
+        auto* favBar = win.findChild<QWidget*>("favoritesBar");
+        QVERIFY(snipBar != nullptr && snipBar->isVisible());
+        QVERIFY(!favBar || !favBar->isVisible());
+        auto* sendToTab1Btn = snipBar->findChild<QPushButton*>("snipSendTab_1");
+        QVERIFY(sendToTab1Btn != nullptr);
+        sendToTab1Btn->click();
+
+        QCOMPARE(win.activeTabIndex(), 1);
+        QCOMPARE(win.canvas->items.size(), 3);
+        QVERIFY(!snipBar->isVisible());
+
+        // 3. Dragging inserted snip across multi-tab canvas works cleanly, stays horizontally centered, and Fullscreen exposes tab switcher
+        auto snippedImg = win.canvas->items[2];
+        QVERIFY(snippedImg != nullptr);
+        QVERIFY2(std::abs(snippedImg->tightBounds().center().x()) < 2.0, "Snipped item must center cleanly around x=0 axis");
+        QVERIFY2(std::abs(win.canvas->offset.x() - win.canvas->idealViewCenterX()) < 2.0, "Tab camera must stay centered horizontally");
+        QPointer<QPushButton> stableTabBtn = win.findChild<QPushButton*>("docTabBtn_1");
+        QVERIFY(!stableTabBtn.isNull());
+        const double startX = snippedImg->x;
+        const QPoint dragStart = win.canvas->worldToScreen(snippedImg->tightBounds().center()).toPoint();
+        const QPoint dragMid(dragStart.x() + 45, dragStart.y() + 20);
+        const QPoint dragEnd(dragStart.x() + 90, dragStart.y() + 35);
+        QTest::mousePress(win.canvas, Qt::LeftButton, Qt::NoModifier, dragStart);
+        QTest::mouseMove(win.canvas, dragMid);
+        QTest::mouseMove(win.canvas, dragEnd);
+        QTest::mouseRelease(win.canvas, Qt::LeftButton, Qt::NoModifier, dragEnd);
+        QVERIFY(!stableTabBtn.isNull());
+        QVERIFY(snippedImg->x > startX + 40.0);
+
+        auto* fsTabsBtn = win.findChild<QToolButton*>("tabsFullscreenBtn");
+        QVERIFY(fsTabsBtn != nullptr);
+        QVERIFY(!fsTabsBtn->isVisible());
+    }
+
+    void testPdfThumbSidebarScrollRendersFarPages() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pdfPath = dir.filePath("long25.pdf");
+        {
+            QPdfWriter writer(pdfPath);
+            writer.setPageSize(QPageSize(QPageSize::A4));
+            QPainter p(&writer);
+            for (int pg = 0; pg < 25; ++pg) {
+                if (pg > 0) writer.newPage();
+                p.fillRect(QRect(0, 0, 1200, 1600), QColor("#FFFFFF"));
+                p.fillRect(QRect(120, 120, 700, 700), QColor(pg >= 18 ? "#DC2626" : "#2563EB"));
+            }
+            p.end();
+        }
+
+        SlateMainWindow win;
+        win.resize(1200, 780);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+        QVERIFY(win.canvas->importPdfNative(pdfPath));
+        win.togglePdfSidebar(0);
+        QTest::qWait(220);
+
+        auto* thumbList = win.findChild<QListWidget*>("pdfThumbList");
+        QVERIFY(thumbList != nullptr && thumbList->count() == 25);
+
+        // Scroll sidebar down to bottom WITHOUT clicking page 24 (canvas currentPageIdx remains 0)
+        QCOMPARE(win.canvas->currentPageIdx, 0);
+        thumbList->verticalScrollBar()->setValue(thumbList->verticalScrollBar()->maximum());
+        QTest::qWait(320);
+
+        // Last page thumbnail MUST be rendered & flagged ready (not left blank placeholder)
+        QVERIFY2(thumbList->item(24)->data(Qt::UserRole + 2).toBool(),
+                 "Scrolled bottom PDF thumbnail must render without clicking it first");
+    }
+
+    void testComprehensiveExportsSizesAndFidelity() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        auto measurePdfPagePt = [](const QString& pdfPath, int pageIdx = 0) -> QSizeF {
+            QPdfDocument doc;
+            if (doc.load(pdfPath) != QPdfDocument::Error::None || pageIdx >= doc.pageCount()) return {};
+            return doc.pagePointSize(pageIdx);
+        };
+
+        // 1. Verify exact aspect ratios across 1:1 Square, 16:9 Widescreen, Custom:1200x500, A3, and Infinite PDF exports
+        struct SizeCase { QString sz; QString orient; double expectRatio; int pages; };
+        const QVector<SizeCase> cases = {
+            {"Square", "portrait", 1.0, 2},
+            {"16:9", "landscape", 16.0 / 9.0, 2},
+            {"4:3", "landscape", 4.0 / 3.0, 1},
+            {"Custom:1200x500", "landscape", 1200.0 / 500.0, 2},
+            {"A3", "portrait", 1123.0 / 1587.0, 1},
+        };
+        for (int ci = 0; ci < cases.size(); ++ci) {
+            const auto& tc = cases[ci];
+            SlateCanvas c(darkTheme());
+            c.resize(1000, 700);
+            c.layoutMode = "continuous";
+            c.pageSize = tc.sz;
+            c.pageOrientation = tc.orient;
+            c.pageCount = tc.pages;
+            auto st = std::make_shared<BoardItem>();
+            st->kind = BoardItem::Kind::Stroke;
+            st->color = "#F8FAFC";
+            st->width = 5.0;
+            st->points = {{-150, 80, 0.8}, {150, 160, 0.8}};
+            c.items.append(st);
+
+            const QString outPdf = dir.filePath(QString("case_%1.pdf").arg(ci));
+            QString err;
+            SlateExportOptions opts;
+            opts.bgColorOverride = "#FFFFFF";
+            QVERIFY2(c.exportPdf(outPdf, &err, opts), qPrintable(err));
+
+            QPdfDocument checkDoc;
+            QCOMPARE(checkDoc.load(outPdf), QPdfDocument::Error::None);
+            QCOMPARE(checkDoc.pageCount(), tc.pages);
+            const QSizeF ptSz = measurePdfPagePt(outPdf, 0);
+            QVERIFY(ptSz.width() > 50.0 && ptSz.height() > 50.0);
+            const double gotRatio = ptSz.width() / ptSz.height();
+            QVERIFY2(std::abs(gotRatio - tc.expectRatio) < 0.04,
+                     qPrintable(QString("Size %1 ratio mismatch: got %2 (%3x%4) expected %5")
+                                    .arg(tc.sz).arg(gotRatio).arg(ptSz.width()).arg(ptSz.height()).arg(tc.expectRatio)));
+        }
+
+        // 2. Infinite layout PDF/PNG/SVG export + rotated Image .slate v4 persistence
+        SlateCanvas infCanvas(darkTheme());
+        infCanvas.resize(900, 600);
+        infCanvas.layoutMode = "infinite";
+        QImage swatch(120, 60, QImage::Format_ARGB32_Premultiplied);
+        swatch.fill(QColor("#3B82F6"));
+        QByteArray imgBytes;
+        {
+            QBuffer buf(&imgBytes);
+            buf.open(QIODevice::WriteOnly);
+            QVERIFY(swatch.save(&buf, "PNG"));
+        }
+        auto imgItem = std::make_shared<BoardItem>();
+        imgItem->kind = BoardItem::Kind::Image;
+        imgItem->x = -60; imgItem->y = -30; imgItem->w = 120; imgItem->h = 60;
+        imgItem->rotation = 90.0;
+        imgItem->imageBytes = imgBytes;
+        imgItem->invalidateGeometry();
+        infCanvas.items.append(imgItem);
+
+        auto whiteStroke = std::make_shared<BoardItem>();
+        whiteStroke->kind = BoardItem::Kind::Stroke;
+        whiteStroke->color = "#F8FAFC";
+        whiteStroke->width = 4.0;
+        whiteStroke->points = {{-100, -10, 0.7}, {100, 20, 0.7}};
+        infCanvas.items.append(whiteStroke);
+
+        const QString rotSlate = dir.filePath("rot_img.slate");
+        QVERIFY(saveSlateFile(rotSlate, infCanvas.snapshotState()));
+        BoardState reloaded;
+        QVERIFY(loadSlateFile(rotSlate, reloaded));
+        QCOMPARE(reloaded.items.size(), 2);
+        QVERIFY2(std::abs(reloaded.items[0]->rotation - 90.0) < 0.01,
+                 ".slate v4 image save must preserve rotation");
+
+        SlateExportOptions lightPrintOpts;
+        lightPrintOpts.withBackground = true;
+        lightPrintOpts.bgColorOverride = "#FFFFFF";
+        lightPrintOpts.adaptInkContrast = true;
+
+        const QString infPdf = dir.filePath("inf.pdf");
+        const QString infPng = dir.filePath("inf.png");
+        const QString infSvg = dir.filePath("inf.svg");
+        QVERIFY(infCanvas.exportPdf(infPdf, nullptr, lightPrintOpts));
+        QVERIFY(infCanvas.exportPng(infPng, nullptr, lightPrintOpts));
+        QVERIFY(exportSvgFile(infSvg, infCanvas.snapshotState(false), nullptr, lightPrintOpts));
+
+        QImage exportedPng(infPng);
+        QVERIFY(!exportedPng.isNull() && exportedPng.width() > 200 && exportedPng.height() > 150);
+        // Rotated 90 deg 120x60 image -> tall 60x120 in exported PNG center
+        const QColor midCol = exportedPng.pixelColor(exportedPng.width() / 2, exportedPng.height() / 2 - 40);
+        QVERIFY2(midCol.blue() > 150, "Rotated image must render upright vertically in PNG export");
+    }
+
+    void testFluidityLatencyAndMemoryStress() {
+        auto readRssMb = []() -> double {
+            QFile f("/proc/self/statm");
+            if (!f.open(QIODevice::ReadOnly)) return 0.0;
+            const QList<QByteArray> parts = f.readAll().trimmed().split(' ');
+            if (parts.size() < 2) return 0.0;
+            const double rssPages = parts[1].toDouble();
+            return (rssPages * 4096.0) / (1024.0 * 1024.0);
+        };
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString pdfPath = dir.filePath("stress20.pdf");
+        {
+            QPdfWriter w(pdfPath);
+            w.setPageSize(QPageSize(QPageSize::A4));
+            QPainter p(&w);
+            for (int pg = 0; pg < 20; ++pg) {
+                if (pg > 0) w.newPage();
+                p.fillRect(QRect(0, 0, 1200, 1600), QColor("#FFFFFF"));
+                p.setPen(QPen(QColor("#1E293B"), 3));
+                p.drawRect(QRect(80, 80, 900, 1200));
+                p.drawText(QRect(120, 120, 600, 100), Qt::AlignLeft, QString("Stress Page %1").arg(pg + 1));
+            }
+            p.end();
+        }
+
+        SlateMainWindow win;
+        win.resize(1280, 800);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+        win.prefs["prompt_save_on_close"] = false;
+
+        // 1. Load 20-page PDF + add 600 cubic strokes + 6 hi-res images on Tab 0
+        QVERIFY(win.canvas->importPdfNative(pdfPath));
+        for (int s = 0; s < 600; ++s) {
+            auto st = std::make_shared<BoardItem>();
+            st->kind = BoardItem::Kind::Stroke;
+            st->color = "#38BDF8";
+            st->width = 3.0;
+            const double bx = -300.0 + (s % 20) * 30.0;
+            const double by = 60.0 + (s / 20) * 24.0;
+            for (int k = 0; k < 10; ++k) {
+                st->points.append({bx + k * 2.5, by + (k % 2) * 4.0, 0.4 + 0.05 * k, 0.1});
+            }
+            st->invalidateGeometry();
+            win.canvas->items.append(st);
+        }
+        QImage hiImg(480, 320, QImage::Format_ARGB32_Premultiplied);
+        hiImg.fill(QColor("#10B981"));
+        QByteArray hiBytes;
+        {
+            QBuffer buf(&hiBytes);
+            buf.open(QIODevice::WriteOnly);
+            QVERIFY(hiImg.save(&buf, "PNG"));
+        }
+        std::shared_ptr<BoardItem> dragImg;
+        for (int i = 0; i < 6; ++i) {
+            auto im = std::make_shared<BoardItem>();
+            im->kind = BoardItem::Kind::Image;
+            im->x = -240.0 + (i % 3) * 170.0;
+            im->y = 80.0 + (i / 3) * 140.0;
+            im->w = 150.0; im->h = 100.0;
+            im->imageBytes = hiBytes;
+            im->invalidateGeometry();
+            win.canvas->items.append(im);
+            if (i == 0) dragImg = im;
+        }
+        win.canvas->repaint();
+
+        // 2. Benchmark 30 frames of interactive rotation + drag over 600 strokes + 20-page PDF
+        win.selectTool("select", false);
+        win.canvas->selectedIds = {dragImg->id};
+        const QPointF centerPt = win.canvas->worldToScreen(dragImg->tightBounds().center());
+        const QPointF rotKnob(centerPt.x(), win.canvas->worldToScreen(dragImg->tightBounds().topLeft()).y() - 32.0);
+        QElapsedTimer timer;
+        timer.start();
+        QTest::mousePress(win.canvas, Qt::LeftButton, Qt::NoModifier, rotKnob.toPoint());
+        for (int f = 1; f <= 30; ++f) {
+            const double ang = f * 0.12;
+            const QPoint pt(qRound(centerPt.x() + 90.0 * std::cos(ang)),
+                            qRound(centerPt.y() + 90.0 * std::sin(ang)));
+            QTest::mouseMove(win.canvas, pt);
+            win.canvas->repaint();
+        }
+        QTest::mouseRelease(win.canvas, Qt::LeftButton, Qt::NoModifier, centerPt.toPoint());
+        const qint64 rotMs = timer.elapsed();
+        QVERIFY2(!dragImg->cachedImage.isNull(), "Rotate drag must preserve decoded cachedImage (no per-frame PNG re-decode)");
+        QVERIFY2(rotMs < 3500, qPrintable(QString("30-frame heavy rotate too slow: %1 ms").arg(rotMs)));
+
+        // 3. Benchmark active stroke & shape rubber-band fluid drawing (warm cache)
+        win.selectTool("shape", false);
+        timer.restart();
+        QTest::mousePress(win.canvas, Qt::LeftButton, Qt::NoModifier, QPoint(350, 250));
+        for (int f = 1; f <= 25; ++f) {
+            QTest::mouseMove(win.canvas, QPoint(350 + f * 6, 250 + f * 4));
+            win.canvas->repaint();
+        }
+        QTest::mouseRelease(win.canvas, Qt::LeftButton, Qt::NoModifier, QPoint(500, 350));
+        const qint64 shapeMs = timer.elapsed();
+        QVERIFY2(shapeMs < 2500, qPrintable(QString("25-frame shape drag too slow: %1 ms").arg(shapeMs)));
+
+        // 4. Multi-tab RSS stress across 8 swaps + closing PDF tab
+        const double rssLoaded = readRssMb();
+        const int tab1 = win.addNewTab(true);
+        const int tab2 = win.addNewTab(true);
+        QCOMPARE(win.tabCount(), 3);
+        for (int k = 0; k < 6; ++k) {
+            QVERIFY(win.switchToTab(k % 3));
+            win.canvas->repaint();
+        }
+        QVERIFY(win.switchToTab(tab1));
+        QVERIFY(win.closeTab(0)); // Close heavy 20-page PDF + 600 stroke tab
+        QVERIFY(win.switchToTab(tab2 - 1));
+        QVERIFY(win.closeTab(1));
+        QCOMPARE(win.tabCount(), 1);
+        QVERIFY(!win.canvas->hasLivePdfDoc());
+        const double rssAfterClose = readRssMb();
+        qInfo("Stress metrics: rotate30=%lldms, shape25=%lldms, rssLoaded=%.1fMB, rssAfterClose=%.1fMB",
+              rotMs, shapeMs, rssLoaded, rssAfterClose);
+        QVERIFY2(rssAfterClose <= rssLoaded + 45.0,
+                 qPrintable(QString("Unexpected RSS growth across stress tabs: %1 -> %2 MB")
+                                .arg(rssLoaded, 0, 'f', 1).arg(rssAfterClose, 0, 'f', 1)));
+    }
+
 private:
     QTemporaryDir testConfigDir_;
 };

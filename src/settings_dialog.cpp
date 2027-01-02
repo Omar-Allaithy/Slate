@@ -558,9 +558,20 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
     auto* showFavBar = new QCheckBox("Show quick favorite pen slots bar");
     showFavBar->setObjectName("showFavoritesCheck");
     showFavBar->setChecked(prefs_.value("show_favorites_bar", true).toBool());
+    auto* tabModeRow = new QHBoxLayout();
+    auto* tabModeLbl = new QLabel("Document tab bar");
+    auto* tabModeCombo = new QComboBox();
+    tabModeCombo->setObjectName("tabBarModeCombo");
+    tabModeCombo->addItem("Only when 2+ tabs are open", "multi");
+    tabModeCombo->addItem("Always visible", "always");
+    tabModeCombo->setCurrentIndex(prefs_.value("tab_bar_mode", "multi").toString() == "always" ? 1 : 0);
+    tabModeRow->addWidget(tabModeLbl);
+    tabModeRow->addStretch();
+    tabModeRow->addWidget(tabModeCombo);
     hudCard->addWidget(showZoom);
     hudCard->addWidget(showScroll);
     hudCard->addWidget(showFavBar);
+    hudCard->addLayout(tabModeRow);
     appLay->addStretch();
 
     // --- Page 2: Writing & Tools ---
@@ -573,7 +584,7 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
     auto* inkCard = makeCard("Ink Feel & Stylus Response", "Controls real-time curve smoothing, stabilization, and nib latency prediction.", drawLay);
     auto* inkForm = newForm();
 
-    const int defStab = std::clamp(prefs_.value("stroke_stabilizer", 45).toInt(), 0, 100);
+    const int defStab = std::clamp(prefs_.value("stroke_stabilizer", 0).toInt(), 0, 100);
     auto* stabLbl = new QLabel(QString("Stroke Stabilizer (%1%)").arg(defStab));
     auto* stabSlider = new QSlider(Qt::Horizontal);
     stabSlider->setObjectName("strokeStabilizerSlider");
@@ -680,10 +691,14 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
     eraserPreviewCheck->setChecked(prefs_.value("eraser_fade_preview", true).toBool());
     auto* autoSelectImgCheck = new QCheckBox("Switch to Select tool after inserting an image");
     autoSelectImgCheck->setChecked(prefs_.value("auto_select_image", true).toBool());
+    auto* switchTabOnSendCheck = new QCheckBox("Switch to destination tab after sending a PDF snip or page");
+    switchTabOnSendCheck->setObjectName("switchTabOnSendCheck");
+    switchTabOnSendCheck->setChecked(prefs_.value("switch_tab_on_send", true).toBool());
     toolsCard->addWidget(shapeSnapCheck);
     toolsCard->addWidget(hlSnapCheck);
     toolsCard->addWidget(eraserPreviewCheck);
     toolsCard->addWidget(autoSelectImgCheck);
+    toolsCard->addWidget(switchTabOnSendCheck);
     drawLay->addStretch();
 
     // --- Page 3: Color Palettes ---
@@ -875,7 +890,18 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
 
     connect(nav, &QListWidget::currentRowChanged, stack, &QStackedWidget::setCurrentIndex);
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
-    connect(applyBtn, &QPushButton::clicked, this, [=]() {
+    connect(applyBtn, &QPushButton::clicked, this, [
+        this, layoutCombo, sizeCombo, defWSpin, defHSpin, orientCombo, patCombo,
+        spacingSlider, opSlider, chosenBgDark, chosenBgLight, chosenPatColor,
+        bordersCheck, savePromptCheck, autoSaveCheck, allowPdfPanCheck,
+        penWSlider, hlWSlider, erSlider, eraserModeCombo, laserSlider,
+        pressureCheck, tiltCheck, smoothCheck, stabSlider, pressureCurveCombo,
+        predCheck, shapeSnapCheck, hlSnapCheck, eraserPreviewCheck, autoSelectImgCheck,
+        switchTabOnSendCheck, themeCombo, dockPos, propsModeCombo, propsPosCombo,
+        cursorCombo, showZoom, showScroll, showFavBar, tabModeCombo, startMaxCheck,
+        chosenAccent, penPaletteDark, penPaletteLight, hlPalette, accentBtns,
+        bgDarkBtns, bgLightBtns, patColorBtns
+    ]() {
         prefs_["default_layout"] = layoutCombo->currentData().toString();
         const QString chosenSz = sizeCombo->currentData().toString();
         prefs_["default_page_size"] = (chosenSz == "Custom")
@@ -907,6 +933,8 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
         prefs_["highlighter_snap"] = hlSnapCheck->isChecked();
         prefs_["eraser_fade_preview"] = eraserPreviewCheck->isChecked();
         prefs_["auto_select_image"] = autoSelectImgCheck->isChecked();
+        prefs_["switch_tab_on_send"] = switchTabOnSendCheck->isChecked();
+        prefs_["tab_bar_mode"] = tabModeCombo->currentData().toString();
         commitTabletCombosToLists();
         prefs_["tablet_override_enabled"] = tabletOverrideCheck_->isChecked();
         prefs_["pen_btn_actions"] = penActions_;

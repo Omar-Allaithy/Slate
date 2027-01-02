@@ -4,6 +4,7 @@
 #include <QWindow>
 #include <QApplication>
 #include <QBuffer>
+#include <QClipboard>
 #include <QDesktopServices>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -493,7 +494,7 @@ void SlateCanvas::updateToolCursor(bool force) {
         return;
     }
     if (et == "shape" || et == "rect" || et == "ellipse" || et == "diamond" || et == "triangle" ||
-        et == "line" || et == "arrow" || et == "coord2d" || et == "coord3d" || et == "note" || et == "text") {
+        et == "line" || et == "arrow" || et == "coord2d" || et == "coord3d" || et == "note" || et == "text" || et == "snip") {
         applyCursor(makePlusCursor());
         return;
     }
@@ -1212,6 +1213,7 @@ void SlateCanvas::selectAll() {
 }
 
 void SlateCanvas::clearSelection() {
+    if (cropActive_) cancelImageCrop();
     if (selectedIds.isEmpty()) return;
     selectedIds.clear();
     emit selectionChanged(0);
@@ -1221,6 +1223,15 @@ void SlateCanvas::clearSelection() {
 void SlateCanvas::cancelActiveOrSelection() {
     if (inlineEditor_) {
         commitInlineEdit(true);
+        return;
+    }
+    if (cropActive_) {
+        cancelImageCrop();
+        return;
+    }
+    if (snipActive_) {
+        snipActive_ = false;
+        update();
         return;
     }
     bool cancelled = false;
@@ -1356,6 +1367,189 @@ void SlateCanvas::setSelectedImageOpacity(double opacity) {
         emit boardModified();
         update();
     }
+}
+
+void SlateCanvas::rotateSelectedBy(double deltaDeg) {
+    if (selectedIds.isEmpty() || std::abs(deltaDeg) <= 1e-6) return;
+    const QRectF wb = selectedBounds();
+    if (wb.isEmpty()) return;
+    const QPointF pivot = wb.center();
+    pushUndo();
+    for (const auto& it : items) {
+        if (it && selectedIds.contains(it->id) && !lockedIds.contains(it->id)) {
+            it->rotateAround(pivot, deltaDeg);
+        }
+    }
+    markSpatialDirty();
+    emit boardModified();
+    update();
+}
+
+std::shared_ptr<BoardItem> SlateCanvas::activeCropImage() const {
+    if (!cropActive_ || cropItemId_.isEmpty()) return nullptr;
+    for (const auto& it : items) {
+        if (it && it->id == cropItemId_ && it->kind == BoardItem::Kind::Image && !lockedIds.contains(it->id)) {
+            return it;
+        }
+    }
+    return nullptr;
+}
+
+QPointF SlateCanvas::worldToCropUV(const BoardItem& img, const QPointF& worldPos) const {
+    QPointF local = worldPos;
+    if (std::abs(img.rotation) > 1e-4) {
+        const QPointF ctr = img.rotationCenter();
+        QTransform inv;
+        inv.translate(ctr.x(), ctr.y());
+        inv.rotate(-img.rotation);
+        inv.translate(-ctr.x(), -ctr.y());
+        local = inv.map(worldPos);
+    }
+    const double w = std::max(1.0, img.w);
+    const double h = std::max(1.0, img.h);
+    return QPointF((local.x() - img.x) / w, (local.y() - img.y) / h);
+}
+
+QPointF SlateCanvas::cropUVToScreen(const BoardItem& img, const QPointF& uv) const {
+    QPointF local(img.x + uv.x() * img.w, img.y + uv.y() * img.h);
+    if (std::abs(img.rotation) > 1e-4) {
+        const QPointF ctr = img.rotationCenter();
+        QTransform xf;
+        xf.translate(ctr.x(), ctr.y());
+        xf.rotate(img.rotation);
+        xf.translate(-ctr.x(), -ctr.y());
+        local = xf.map(local);
+    }
+    return worldToScreen(local);
+}
+
+SlateCanvas::ResizeCorner SlateCanvas::hitTestCropHandle(const QPointF& screenPos, bool* insideBodyOut) const {
+    if (insideBodyOut) *insideBodyOut = false;
+    const auto img = activeCropImage();
+    if (!img) return ResizeCorner::None;
+    const QRectF r = cropNormRect_;
+    const struct {
+        QPointF uv;
+        ResizeCorner corner;
+    } handles[] = {
+        {r.topLeft(), ResizeCorner::TopLeft},
+        {r.topRight(), ResizeCorner::TopRight},
+        {r.bottomLeft(), ResizeCorner::BottomLeft},
+        {r.bottomRight(), ResizeCorner::BottomRight},
+        {QPointF(r.center().x(), r.top()), ResizeCorner::Top},
+        {QPointF(r.center().x(), r.bottom()), ResizeCorner::Bottom},
+        {QPointF(r.left(), r.center().y()), ResizeCorner::Left},
+        {QPointF(r.right(), r.center().y()), ResizeCorner::Right},
+    };
+    for (const auto& h : handles) {
+        if (QLineF(screenPos, cropUVToScreen(*img, h.uv)).length() <= 14.0) {
+            return h.corner;
+        }
+    }
+    if (insideBodyOut) {
+        const QPointF uv = worldToCropUV(*img, screenToWorld(screenPos));
+        *insideBodyOut = r.contains(uv);
+    }
+    return ResizeCorner::None;
+}
+
+void SlateCanvas::startImageCrop() {
+    auto img = singleSelectedImage();
+    if (!img) return;
+    if (img->ensureImage().isNull()) return;
+    cropActive_ = true;
+    cropItemId_ = img->id;
+    cropNormRect_ = QRectF(0.0, 0.0, 1.0, 1.0);
+    cropDragHandle_ = ResizeCorner::None;
+    cropDraggingInside_ = false;
+    emit imageCropModeChanged(true);
+    update();
+}
+
+void SlateCanvas::cancelImageCrop() {
+    if (!cropActive_) return;
+    cropActive_ = false;
+    cropItemId_.clear();
+    cropDragHandle_ = ResizeCorner::None;
+    cropDraggingInside_ = false;
+    emit imageCropModeChanged(false);
+    update();
+}
+
+bool SlateCanvas::applyImageCrop() {
+    auto img = activeCropImage();
+    if (!img) {
+        cancelImageCrop();
+        return false;
+    }
+    const QImage& src = img->ensureImage();
+    if (src.isNull()) {
+        cancelImageCrop();
+        return false;
+    }
+    const QRectF uv = cropNormRect_.intersected(QRectF(0.0, 0.0, 1.0, 1.0));
+    if (uv.width() <= 0.02 || uv.height() <= 0.02) {
+        cancelImageCrop();
+        return false;
+    }
+    const bool unchanged = (uv.left() < 0.004 && uv.top() < 0.004 &&
+                            uv.width() > 0.992 && uv.height() > 0.992);
+    if (unchanged) {
+        cancelImageCrop();
+        return true;
+    }
+
+    const int sx = std::clamp(qRound(uv.left() * src.width()), 0, src.width() - 1);
+    const int sy = std::clamp(qRound(uv.top() * src.height()), 0, src.height() - 1);
+    const int sw = std::clamp(qRound(uv.width() * src.width()), 1, src.width() - sx);
+    const int sh = std::clamp(qRound(uv.height() * src.height()), 1, src.height() - sy);
+    const QImage cropped = src.copy(sx, sy, sw, sh);
+    QByteArray outBytes;
+    {
+        QBuffer buf(&outBytes);
+        buf.open(QIODevice::WriteOnly);
+        if (!cropped.save(&buf, "PNG") || outBytes.isEmpty()) {
+            cancelImageCrop();
+            return false;
+        }
+    }
+
+    pushUndo();
+    const double rx = static_cast<double>(sx) / src.width();
+    const double ry = static_cast<double>(sy) / src.height();
+    const double rw = static_cast<double>(sw) / src.width();
+    const double rh = static_cast<double>(sh) / src.height();
+
+    // Keep kept pixel patch anchored at the exact same world coordinates even when rotated
+    const QPointF oldCenter = img->rotationCenter();
+    const QPointF localSubCenter(img->x + (rx + rw * 0.5) * img->w,
+                                 img->y + (ry + rh * 0.5) * img->h);
+    QPointF worldSubCenter = localSubCenter;
+    if (std::abs(img->rotation) > 1e-4) {
+        QTransform xf;
+        xf.translate(oldCenter.x(), oldCenter.y());
+        xf.rotate(img->rotation);
+        xf.translate(-oldCenter.x(), -oldCenter.y());
+        worldSubCenter = xf.map(localSubCenter);
+    }
+
+    img->w = std::max(12.0, img->w * rw);
+    img->h = std::max(12.0, img->h * rh);
+    img->x = worldSubCenter.x() - img->w * 0.5;
+    img->y = worldSubCenter.y() - img->h * 0.5;
+    img->imageBytes = outBytes;
+    img->cachedImage = cropped;
+    img->invalidateGeometry();
+
+    cropActive_ = false;
+    cropItemId_.clear();
+    cropDragHandle_ = ResizeCorner::None;
+    cropDraggingInside_ = false;
+    markSpatialDirty();
+    emit imageCropModeChanged(false);
+    emit boardModified();
+    update();
+    return true;
 }
 
 void SlateCanvas::insertImageBytes(const QByteArray& bytes, const QString&) {
@@ -1579,7 +1773,7 @@ void SlateCanvas::renderSceneForPdf(QPainter& p, const QRectF& worldRect, const 
 
 bool SlateCanvas::exportPdf(const QString& path, QString* errOut, const SlateExportOptions& opts) {
     const bool exportingPdfDoc = hasPdf();
-    const BoardState expState = prepareBoardForExport(snapshotState(), opts);
+    const BoardState expState = prepareBoardForExport(snapshotState(false), opts);
     QVector<std::shared_ptr<BoardItem>> pageItems;
     QVector<QRectF> pages;
     if (exportingPdfDoc) {
@@ -1774,10 +1968,12 @@ bool SlateCanvas::exportPdf(const QString& path, QString* errOut, const SlateExp
     if (pages.isEmpty()) {
         QRectF bounds;
         bool first = true;
-        for (const auto& it : items) {
+        for (const auto& it : expState.items) {
             if (!it) continue;
-            if (first) { bounds = it->boundingRect(); first = false; }
-            else bounds = bounds.united(it->boundingRect());
+            const QRectF r = it->boundingRect();
+            if (r.isEmpty()) continue;
+            if (first) { bounds = r; first = false; }
+            else bounds = bounds.united(r);
         }
         if (first) bounds = QRectF(-400, -300, 800, 600);
         pages.append(bounds.adjusted(-48, -48, 48, 48));
@@ -1849,7 +2045,7 @@ bool SlateCanvas::exportPdf(const QString& path, QString* errOut, const SlateExp
 }
 
 bool SlateCanvas::exportPng(const QString& path, QString* errOut, const SlateExportOptions& opts) {
-    const BoardState expState = prepareBoardForExport(snapshotState(), opts);
+    const BoardState expState = prepareBoardForExport(snapshotState(false), opts);
     QRectF targetRect;
     bool first = true;
     if (hasPdf()) {
@@ -1910,7 +2106,7 @@ QImage SlateCanvas::renderExportPreview(const SlateExportOptions& opts, const QS
                                         int pageIdx, QString* captionOut, int* pageCountOut) const {
     const bool hasPdfDoc = hasPdf();
     const SlateExportOptions effectiveOpts = hasPdfDoc ? SlateExportOptions{} : opts;
-    const BoardState expState = hasPdfDoc ? snapshotState() : prepareBoardForExport(snapshotState(), effectiveOpts);
+    const BoardState expState = hasPdfDoc ? snapshotState(false) : prepareBoardForExport(snapshotState(false), effectiveOpts);
 
     QVector<QRectF> pages;
     if (hasPdfDoc) {
@@ -2006,7 +2202,50 @@ QImage SlateCanvas::renderExportPreview(const SlateExportOptions& opts, const QS
     return img;
 }
 
-BoardState SlateCanvas::snapshotState() const {
+QByteArray SlateCanvas::renderWorldRegionToPng(const QRectF& worldRect, double scale, bool includeBackground) const {
+    if (worldRect.isEmpty()) return {};
+    constexpr double kMaxPx = 4096.0;
+    const double maxSide = std::max(1.0, std::max(worldRect.width(), worldRect.height()));
+    const double effScale = std::clamp(scale, 0.25, std::min(3.0, kMaxPx / maxSide));
+    const int pxW = std::max(1, qRound(worldRect.width() * effScale));
+    const int pxH = std::max(1, qRound(worldRect.height() * effScale));
+
+    QImage img(pxW, pxH, QImage::Format_ARGB32_Premultiplied);
+    if (img.isNull()) return {};
+
+    // Light snapshot skips duplicating multi-hundred-MB source pdfBytes_ since pdfDoc_ is already live
+    const BoardState st = snapshotState(false);
+    const bool hasPdfDoc = hasPdf();
+    const bool drawBg = !hasPdfDoc && includeBackground;
+    const bool drawPat = !hasPdfDoc && includeBackground && (st.bgPattern != "none");
+    img.fill(hasPdfDoc ? Qt::white : (drawBg ? QColor(st.bgColor) : Qt::transparent));
+
+    {
+        QPainter p(&img);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        p.scale(effScale, effScale);
+        p.translate(-worldRect.topLeft());
+        renderSceneForPdf(p, worldRect, st, drawBg, drawPat, isPagedMode() || hasPdfDoc);
+    }
+
+    QByteArray out;
+    QBuffer buf(&out);
+    buf.open(QIODevice::WriteOnly);
+    img.save(&buf, "PNG");
+    return out;
+}
+
+QByteArray SlateCanvas::renderPdfPageItemToPng(int pageItemIdx, double scale) const {
+    const auto pages = pdfPageItems();
+    if (pageItemIdx < 0 || pageItemIdx >= pages.size()) return {};
+    const auto& pg = pages[pageItemIdx];
+    if (!pg) return {};
+    const QRectF pageWorld(pg->x, pg->y, pg->w, pg->h);
+    return renderWorldRegionToPng(pageWorld, scale, true);
+}
+
+BoardState SlateCanvas::snapshotState(bool includePdfBytes) const {
     BoardState s;
     s.items = makeSnapshot().items;
     s.bgColor = bgColor.name();
@@ -2023,11 +2262,31 @@ BoardState SlateCanvas::snapshotState() const {
     s.pageOffsets = pageOffsets;
     s.lockedIds = lockedIds;
     s.sourcePdfPath = sourcePdfPath;
-    s.pdfBytes = pdfBytes_;
+    if (includePdfBytes || sourcePdfPath.isEmpty() || !QFileInfo::exists(sourcePdfPath)) {
+        s.pdfBytes = pdfBytes_;
+    }
     s.camX = offset.x();
     s.camY = offset.y();
     s.zoom = zoom;
     return s;
+}
+
+SlateCanvas::TabUndoState SlateCanvas::snapshotUndoRedo() const {
+    TabUndoState hist;
+    hist.undoStack = undoStack_;
+    hist.redoStack = redoStack_;
+    return hist;
+}
+
+void SlateCanvas::restoreTabState(const BoardState& state, int restorePageIdx, const TabUndoState& hist) {
+    if (cropActive_) cancelImageCrop();
+    snipActive_ = false;
+    restoreState(state);
+    currentPageIdx = std::max(0, restorePageIdx);
+    undoStack_ = hist.undoStack;
+    redoStack_ = hist.redoStack;
+    const int total = hasPdf() ? static_cast<int>(pageOffsets.size()) : (isPagedMode() ? pageCount : 0);
+    emit pdfPagesChanged(currentPageIdx, total);
 }
 
 void SlateCanvas::restoreState(const BoardState& state) {
@@ -2260,6 +2519,12 @@ void SlateCanvas::paintStroke(QPainter& p, const BoardItem& it, double alphaMul)
 
 void SlateCanvas::paintShape(QPainter& p, const BoardItem& it, double alphaMul) const {
     p.save();
+    if (std::abs(it.rotation) > 1e-4) {
+        const QPointF rc = it.rotationCenter();
+        p.translate(rc);
+        p.rotate(it.rotation);
+        p.translate(-rc);
+    }
     QColor col(it.color);
     col.setAlphaF(std::clamp(it.opacity * alphaMul, 0.0, 1.0));
     p.setPen(QPen(col, it.width, toQtPenStyle(it.style), Qt::RoundCap, Qt::RoundJoin));
@@ -2340,6 +2605,12 @@ void SlateCanvas::paintShape(QPainter& p, const BoardItem& it, double alphaMul) 
 
 void SlateCanvas::paintNote(QPainter& p, const BoardItem& it, double alphaMul) const {
     p.save();
+    if (std::abs(it.rotation) > 1e-4) {
+        const QPointF rc = it.rotationCenter();
+        p.translate(rc);
+        p.rotate(it.rotation);
+        p.translate(-rc);
+    }
     p.setOpacity(alphaMul);
     const QRectF r(it.x, it.y, it.w, it.h);
     // Soft shadow
@@ -2361,6 +2632,12 @@ void SlateCanvas::paintNote(QPainter& p, const BoardItem& it, double alphaMul) c
 
 void SlateCanvas::paintText(QPainter& p, const BoardItem& it, double alphaMul) const {
     p.save();
+    if (std::abs(it.rotation) > 1e-4) {
+        const QPointF rc = it.rotationCenter();
+        p.translate(rc);
+        p.rotate(it.rotation);
+        p.translate(-rc);
+    }
     QColor col(it.color);
     col.setAlphaF(std::clamp(alphaMul, 0.0, 1.0));
     p.setPen(col);
@@ -2369,7 +2646,7 @@ void SlateCanvas::paintText(QPainter& p, const BoardItem& it, double alphaMul) c
     f.setPointSize(it.fontSize);
     f.setBold(it.bold);
     p.setFont(f);
-    const QRectF r = it.boundingRect();
+    const QRectF r = it.unrotatedTightBounds();
     p.drawText(r, Qt::AlignLeft | Qt::AlignTop, it.text);
     p.restore();
 }
@@ -2418,6 +2695,12 @@ void SlateCanvas::paintItem(QPainter& p, const BoardItem& it, bool isPreview, bo
         case BoardItem::Kind::Image: {
             const QImage& img = resolveItemImage(it, forExport);
             p.save();
+            if (std::abs(it.rotation) > 1e-4) {
+                const QPointF rc = it.rotationCenter();
+                p.translate(rc);
+                p.rotate(it.rotation);
+                p.translate(-rc);
+            }
             p.setPen(Qt::NoPen);
             p.setBrush(Qt::NoBrush);
             p.setCompositionMode(QPainter::CompositionMode_SourceOver);
@@ -2535,7 +2818,60 @@ QRectF SlateCanvas::selectedBounds() const {
     return QRectF(minX, minY, w, h);
 }
 
+void SlateCanvas::paintCropOverlay(QPainter& p) const {
+    const auto img = activeCropImage();
+    if (!img) return;
+    p.save();
+    const QPointF tl = cropUVToScreen(*img, cropNormRect_.topLeft());
+    const QPointF tr = cropUVToScreen(*img, cropNormRect_.topRight());
+    const QPointF br = cropUVToScreen(*img, cropNormRect_.bottomRight());
+    const QPointF bl = cropUVToScreen(*img, cropNormRect_.bottomLeft());
+    const QPolygonF cropPoly({tl, tr, br, bl});
+
+    QPainterPath outer;
+    outer.addRect(QRectF(rect()));
+    QPainterPath hole;
+    hole.addPolygon(cropPoly);
+    outer = outer.subtracted(hole);
+    p.fillPath(outer, QColor(0, 0, 0, 145));
+
+    // Rule-of-thirds guides inside crop box
+    p.setPen(QPen(QColor(255, 255, 255, 95), 1.0, Qt::DashLine));
+    for (int i = 1; i <= 2; ++i) {
+        const double f = i / 3.0;
+        const QPointF vA = cropUVToScreen(*img, QPointF(cropNormRect_.left() + cropNormRect_.width() * f, cropNormRect_.top()));
+        const QPointF vB = cropUVToScreen(*img, QPointF(cropNormRect_.left() + cropNormRect_.width() * f, cropNormRect_.bottom()));
+        p.drawLine(vA, vB);
+        const QPointF hA = cropUVToScreen(*img, QPointF(cropNormRect_.left(), cropNormRect_.top() + cropNormRect_.height() * f));
+        const QPointF hB = cropUVToScreen(*img, QPointF(cropNormRect_.right(), cropNormRect_.top() + cropNormRect_.height() * f));
+        p.drawLine(hA, hB);
+    }
+
+    p.setPen(QPen(theme_.accent, 2.0));
+    p.setBrush(Qt::NoBrush);
+    p.drawPolygon(cropPoly);
+
+    p.setPen(QPen(theme_.accent, 1.8));
+    p.setBrush(Qt::white);
+    const QPointF uvPts[] = {
+        cropNormRect_.topLeft(), cropNormRect_.topRight(),
+        cropNormRect_.bottomLeft(), cropNormRect_.bottomRight(),
+        QPointF(cropNormRect_.center().x(), cropNormRect_.top()),
+        QPointF(cropNormRect_.center().x(), cropNormRect_.bottom()),
+        QPointF(cropNormRect_.left(), cropNormRect_.center().y()),
+        QPointF(cropNormRect_.right(), cropNormRect_.center().y()),
+    };
+    for (const auto& uv : uvPts) {
+        p.drawEllipse(cropUVToScreen(*img, uv), 6.0, 6.0);
+    }
+    p.restore();
+}
+
 void SlateCanvas::paintSelectionOverlay(QPainter& p) const {
+    if (cropActive_) {
+        paintCropOverlay(p);
+        return;
+    }
     const QRectF wb = selectedBounds();
     if (wb.isEmpty()) return;
     p.save();
@@ -2553,11 +2889,19 @@ void SlateCanvas::paintSelectionOverlay(QPainter& p) const {
         }
     }
 
-    // Combined bounding box + 4 corner resize handles for ANY selection (strokes, shapes, notes, text, images, groups)
+    // Combined bounding box + 4 corner resize handles + top rotation handle
     const QRectF sr = QRectF(worldToScreen(wb.topLeft()), worldToScreen(wb.bottomRight())).adjusted(-4, -4, 4, 4);
     p.setPen(QPen(theme_.accent, 1.8, Qt::DashLine));
     p.setBrush(Qt::NoBrush);
     p.drawRoundedRect(sr, 6.0, 6.0);
+
+    // Stem & Rotate knob
+    const double cx = sr.center().x();
+    const double cy = sr.center().y();
+    const QPointF rotStem(cx, sr.top() - 4.0);
+    const QPointF rotKnob(cx, sr.top() - 28.0);
+    p.setPen(QPen(theme_.accent, 1.6));
+    p.drawLine(rotStem, rotKnob);
 
     p.setPen(QPen(theme_.accent, 1.8));
     p.setBrush(Qt::white);
@@ -2566,12 +2910,24 @@ void SlateCanvas::paintSelectionOverlay(QPainter& p) const {
         p.drawEllipse(c, 6.0, 6.0);
     }
     // 4 edge midpoint stretch handles (Top, Bottom, Left, Right)
-    const double cx = sr.center().x();
-    const double cy = sr.center().y();
     p.drawRoundedRect(QRectF(cx - 8.0, sr.top() - 4.0, 16.0, 8.0), 3.0, 3.0);
     p.drawRoundedRect(QRectF(cx - 8.0, sr.bottom() - 4.0, 16.0, 8.0), 3.0, 3.0);
     p.drawRoundedRect(QRectF(sr.left() - 4.0, cy - 8.0, 8.0, 16.0), 3.0, 3.0);
     p.drawRoundedRect(QRectF(sr.right() - 4.0, cy - 8.0, 8.0, 16.0), 3.0, 3.0);
+
+    const bool activeRot = (resizingSelection_ && resizeCorner_ == ResizeCorner::Rotate);
+    p.setPen(QPen(theme_.accent, 1.8));
+    p.setBrush(activeRot ? theme_.accent : Qt::white);
+    p.drawEllipse(rotKnob, 6.5, 6.5);
+    if (activeRot) {
+        const QString degText = QString("%1°").arg(qRound(rotateCurrentDeltaDeg_));
+        const QRectF pill(rotKnob.x() - 26.0, rotKnob.y() - 32.0, 52.0, 22.0);
+        p.setPen(Qt::NoPen);
+        p.setBrush(theme_.accent);
+        p.drawRoundedRect(pill, 11.0, 11.0);
+        p.setPen(Qt::white);
+        p.drawText(pill, Qt::AlignCenter, degText);
+    }
     p.restore();
 }
 
@@ -2608,12 +2964,14 @@ void SlateCanvas::paintPdfSearchHighlights(QPainter& p, const QRectF& cullRect) 
 }
 
 void SlateCanvas::paintLayerOrderedItems(QPainter& p, const QVector<int>& indices,
-                                         const QRectF& cullRect, bool forExport) const {
+                                         const QRectF& cullRect, bool forExport,
+                                         const QSet<QString>* skipIds) const {
     auto drawPass = [&](int pass) {
         for (int idx : indices) {
             if (idx < 0 || idx >= items.size()) continue;
             const auto& it = items[idx];
             if (!it || !it->boundingRect().intersects(cullRect)) continue;
+            if (skipIds && skipIds->contains(it->id)) continue;
             const bool isLocked = lockedIds.contains(it->id);
             const bool isImg = (!isLocked && it->kind == BoardItem::Kind::Image);
             const bool isHl = (!isLocked && it->kind == BoardItem::Kind::Stroke && it->penType == "highlighter");
@@ -2655,6 +3013,8 @@ void SlateCanvas::paintLayerOrderedState(QPainter& p, const BoardState& st,
 void SlateCanvas::invalidateStaticCache() const {
     staticSceneCache_ = QPixmap();
     motionCache_ = QPixmap();
+    dragBackdropCache_ = QPixmap();
+    dragCacheIds_.clear();
 }
 
 void SlateCanvas::beginCameraMotion() {
@@ -2719,7 +3079,7 @@ void SlateCanvas::applyCanvasWorldTransform(QPainter& p, bool withPageClip) cons
     }
 }
 
-void SlateCanvas::paintStaticScene(QPainter& p) const {
+void SlateCanvas::paintStaticScene(QPainter& p, const QSet<QString>* skipIds) const {
     const QRectF viewW = visibleWorldRect();
     const bool pdfOnly = hasPdf() && (layoutMode != "infinite");
     const bool paged = !hasPdf() && isPagedMode();
@@ -2779,7 +3139,7 @@ void SlateCanvas::paintStaticScene(QPainter& p) const {
             cullRect = cullRect.intersected(clipWorld.adjusted(-80, -80, 80, 80));
         }
     }
-    paintLayerOrderedItems(p, querySpatialIndices(cullRect), cullRect, false);
+    paintLayerOrderedItems(p, querySpatialIndices(cullRect), cullRect, false, skipIds);
     p.restore();
 }
 
@@ -2788,12 +3148,51 @@ void SlateCanvas::paintEvent(QPaintEvent*) {
     p.setRenderHint(QPainter::Antialiasing, true);
     p.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
-    const bool useFastInkCache = (activeStroke_ != nullptr) && !panning_ && !eraseInProgress_ &&
+    const bool useDragCache = (draggingSelection_ || resizingSelection_) && !selectedIds.isEmpty() &&
+                              !panning_ && !activeStroke_ && !activeShape_ && !eraseInProgress_ &&
+                              width() > 0 && height() > 0;
+    const bool useFastInkCache = !useDragCache &&
+                                 (activeStroke_ != nullptr || activeShape_ != nullptr ||
+                                  snipActive_ || marqueeActive_) &&
+                                 !panning_ && !eraseInProgress_ &&
                                  laserTrail_.isEmpty() && eraserTrail_.isEmpty() && width() > 0 && height() > 0;
-    const bool useMotionCache = !useFastInkCache && motionActive_ && !motionCache_.isNull() &&
+    const bool useMotionCache = !useDragCache && !useFastInkCache && motionActive_ && !motionCache_.isNull() &&
                                 !activeStroke_ && !activeShape_ && !eraseInProgress_ &&
                                 laserTrail_.isEmpty() && eraserTrail_.isEmpty() && width() > 0 && height() > 0;
-    if (useFastInkCache) {
+    if (useDragCache) {
+        const qreal dpr = devicePixelRatioF();
+        const QSize targetPx(std::max(1, qRound(width() * dpr)), std::max(1, qRound(height() * dpr)));
+        if (dragBackdropCache_.isNull() || dragBackdropCache_.size() != targetPx ||
+            !qFuzzyCompare(dragBackdropCache_.devicePixelRatio(), dpr) ||
+            dragCacheIds_ != selectedIds) {
+            dragBackdropCache_ = QPixmap(targetPx);
+            dragBackdropCache_.setDevicePixelRatio(dpr);
+            QPainter cp(&dragBackdropCache_);
+            cp.setRenderHint(QPainter::Antialiasing, true);
+            cp.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            paintStaticScene(cp, &selectedIds);
+            cp.end();
+            dragCacheIds_ = selectedIds;
+        }
+        p.drawPixmap(0, 0, dragBackdropCache_);
+
+        p.save();
+        applyCanvasWorldTransform(p, true);
+        const QRectF cull = visibleWorldRect().adjusted(-80, -80, 80, 80);
+        for (const int pass : {1, 2, 3}) {
+            for (const auto& it : items) {
+                if (!it || !selectedIds.contains(it->id) || lockedIds.contains(it->id)) continue;
+                if (!it->boundingRect().intersects(cull)) continue;
+                const bool isImg = (it->kind == BoardItem::Kind::Image);
+                const bool isHl = (it->kind == BoardItem::Kind::Stroke && it->penType == "highlighter");
+                if (pass == 1 && !isImg) continue;
+                if (pass == 2 && !isHl) continue;
+                if (pass == 3 && (isImg || isHl)) continue;
+                paintItem(p, *it, false, false);
+            }
+        }
+        p.restore();
+    } else if (useFastInkCache) {
         motionCache_ = QPixmap();
         motionActive_ = false;
         const qreal dpr = devicePixelRatioF();
@@ -2924,6 +3323,31 @@ void SlateCanvas::paintEvent(QPaintEvent*) {
         p.restore();
     }
 
+    if (snipActive_) {
+        p.save();
+        const QRectF sr = QRectF(snipStartScreen_, snipEndScreen_).normalized();
+        QPainterPath outer;
+        outer.addRect(QRectF(rect()));
+        QPainterPath hole;
+        hole.addRect(sr);
+        p.fillPath(outer.subtracted(hole), QColor(0, 0, 0, 115));
+        p.setPen(QPen(theme_.accent, 2.0, Qt::DashLine));
+        p.setBrush(Qt::NoBrush);
+        p.drawRect(sr);
+        if (sr.width() >= 20.0 && sr.height() >= 20.0) {
+            const int wPx = qRound(sr.width() / std::max(0.1, zoom));
+            const int hPx = qRound(sr.height() / std::max(0.1, zoom));
+            const QString szTag = QString("%1 x %2").arg(wPx).arg(hPx);
+            const QRectF pill(sr.left(), std::max(6.0, sr.top() - 26.0), 86.0, 22.0);
+            p.setPen(Qt::NoPen);
+            p.setBrush(theme_.accent);
+            p.drawRoundedRect(pill, 8.0, 8.0);
+            p.setPen(Qt::white);
+            p.drawText(pill, Qt::AlignCenter, szTag);
+        }
+        p.restore();
+    }
+
     // Smooth tapered trails (screen space, zero beads)
     paintTaperedTrail(p, laserTrail_, QColor(244, 63, 94, 240), 10.0, laserFadeMs, true);
     paintTaperedTrail(p, eraserTrail_, theme_.isDark ? QColor(226, 232, 240, 170) : QColor(71, 85, 105, 160), 12.0, 240, false);
@@ -2985,8 +3409,19 @@ std::shared_ptr<BoardItem> SlateCanvas::hitTest(const QPointF& worldPos, bool al
         if (!allowLocked && lockedIds.contains(it->id)) continue;
         if (it->kind == BoardItem::Kind::Stroke) {
             if (strokeHitsEraser(*it, worldPos, std::max(10.0, it->width * 0.8))) return it;
-        } else if (it->boundingRect().adjusted(-6, -6, 6, 6).contains(worldPos)) {
-            return it;
+        } else {
+            QPointF localPos = worldPos;
+            if (std::abs(it->rotation) > 1e-4) {
+                const QPointF rc = it->rotationCenter();
+                QTransform inv;
+                inv.translate(rc.x(), rc.y());
+                inv.rotate(-it->rotation);
+                inv.translate(-rc.x(), -rc.y());
+                localPos = inv.map(worldPos);
+            }
+            if (it->unrotatedTightBounds().adjusted(-6, -6, 6, 6).contains(localPos)) {
+                return it;
+            }
         }
     }
     return nullptr;
@@ -2997,12 +3432,13 @@ SlateCanvas::ResizeCorner SlateCanvas::hitTestSelectionHandle(const QPointF& scr
     if (wb.isEmpty()) return ResizeCorner::None;
     const QRectF sr = QRectF(worldToScreen(wb.topLeft()), worldToScreen(wb.bottomRight())).adjusted(-4, -4, 4, 4);
     const double r = 14.0;
+    const double cx = sr.center().x();
+    const double cy = sr.center().y();
+    if (QLineF(screenPos, QPointF(cx, sr.top() - 28.0)).length() <= r) return ResizeCorner::Rotate;
     if (QLineF(screenPos, sr.topLeft()).length() <= r) return ResizeCorner::TopLeft;
     if (QLineF(screenPos, sr.topRight()).length() <= r) return ResizeCorner::TopRight;
     if (QLineF(screenPos, sr.bottomLeft()).length() <= r) return ResizeCorner::BottomLeft;
     if (QLineF(screenPos, sr.bottomRight()).length() <= r) return ResizeCorner::BottomRight;
-    const double cx = sr.center().x();
-    const double cy = sr.center().y();
     if (QLineF(screenPos, QPointF(cx, sr.top())).length() <= r) return ResizeCorner::Top;
     if (QLineF(screenPos, QPointF(cx, sr.bottom())).length() <= r) return ResizeCorner::Bottom;
     if (QLineF(screenPos, QPointF(sr.left(), cy)).length() <= r) return ResizeCorner::Left;
@@ -3014,8 +3450,17 @@ static bool shapeHitsEraser(const BoardItem& it, const QPointF& worldPos, double
     const double hitR = radius + it.width * 0.5;
     if (!it.boundingRect().adjusted(-hitR, -hitR, hitR, hitR).contains(worldPos)) return false;
 
-    const double px = worldPos.x();
-    const double py = worldPos.y();
+    QPointF localPos = worldPos;
+    if (std::abs(it.rotation) > 1e-4) {
+        const QPointF rc = it.rotationCenter();
+        QTransform inv;
+        inv.translate(rc.x(), rc.y());
+        inv.rotate(-it.rotation);
+        inv.translate(-rc.x(), -rc.y());
+        localPos = inv.map(worldPos);
+    }
+    const double px = localPos.x();
+    const double py = localPos.y();
     auto hitSeg = [&](QPointF a, QPointF b) {
         return distPointToSegment(px, py, a.x(), a.y(), b.x(), b.y()) <= hitR;
     };
@@ -3025,7 +3470,7 @@ static bool shapeHitsEraser(const BoardItem& it, const QPointF& worldPos, double
     }
     const QRectF r(std::min(it.x1, it.x2), std::min(it.y1, it.y2),
                    std::abs(it.x2 - it.x1), std::abs(it.y2 - it.y1));
-    if (!it.fillColor.isEmpty() && r.contains(worldPos)) return true;
+    if (!it.fillColor.isEmpty() && r.contains(localPos)) return true;
 
     if (it.shapeType == "rect") {
         return hitSeg(r.topLeft(), r.topRight()) || hitSeg(r.topRight(), r.bottomRight()) ||
@@ -3238,13 +3683,11 @@ bool SlateCanvas::detectSnappedShape(const BoardItem& stroke, BoardItem& outShap
 }
 
 void SlateCanvas::resetInkFilter(const QPointF& worldPos, double pressure, double tilt) {
-    filterX_.reset();
-    filterY_.reset();
+    filterPos2D_.reset();
     filterPressure_.reset();
     filterTilt_.reset();
     filterLastMs_ = clock_.elapsed();
-    filterX_.filter(worldPos.x(), 0.016, 3.0, 0.03);
-    filterY_.filter(worldPos.y(), 0.016, 3.0, 0.03);
+    filterPos2D_.filter(worldPos, 0.016, 3.0, 0.03);
     filterPressure_.filter(pressure, 0.016, 8.0, 0.08);
     filterTilt_.filter(tilt, 0.016, 5.0, 0.05);
     prevFilteredWorld_ = worldPos;
@@ -3266,9 +3709,8 @@ StrokePoint SlateCanvas::filterInkSample(const QPointF& rawWorld, double rawPres
 
     if (stab > 0.01) {
         const double minCut = 6.0 - 4.8 * stab;   // 6.0 Hz (raw-like) .. 1.2 Hz (caligraphy smooth)
-        const double beta = 0.055 - 0.045 * stab; // fast speed ramp keeps fast strokes tight
-        outWorld.setX(filterX_.filter(rawWorld.x(), dtSec, minCut, beta));
-        outWorld.setY(filterY_.filter(rawWorld.y(), dtSec, minCut, beta));
+        const double beta = 0.055 - 0.045 * stab; // coupled 2D isotropic speed preserves straight diagonals
+        outWorld = filterPos2D_.filter(rawWorld, dtSec, minCut, beta);
         outP = std::clamp(filterPressure_.filter(rawPressure, dtSec, 12.0, 0.25), 0.12, 1.0);
     }
 
@@ -3544,6 +3986,29 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
         beginCameraMotion();
         return;
     }
+    if (et == "snip") {
+        snipActive_ = true;
+        snipStartScreen_ = screenPos;
+        snipEndScreen_ = screenPos;
+        update();
+        return;
+    }
+    if (cropActive_) {
+        if (auto cropImg = activeCropImage()) {
+            bool insideBody = false;
+            const auto ch = hitTestCropHandle(screenPos, &insideBody);
+            if (ch != ResizeCorner::None || insideBody) {
+                cropDragHandle_ = ch;
+                cropDraggingInside_ = (ch == ResizeCorner::None && insideBody);
+                cropDragStartUV_ = worldToCropUV(*cropImg, worldPos);
+                cropStartNormRect_ = cropNormRect_;
+                return;
+            }
+            cancelImageCrop();
+        } else {
+            cancelImageCrop();
+        }
+    }
     if (et == "laser") {
         laserTrail_.append({screenPos, clock_.elapsed(), true});
         if (!trailTimer_.isActive()) trailTimer_.start();
@@ -3678,6 +4143,11 @@ void SlateCanvas::handlePress(const QPointF& screenPos, Qt::MouseButtons buttons
                 resizeStartItems_.append({it, it->clone()});
             }
         }
+        if (corner == ResizeCorner::Rotate) {
+            rotatePivot_ = resizeStartRect_.center();
+            rotateStartAngleDeg_ = std::atan2(worldPos.y() - rotatePivot_.y(), worldPos.x() - rotatePivot_.x()) * 180.0 / 3.14159265358979323846;
+            rotateCurrentDeltaDeg_ = 0.0;
+        }
         resizeUndoPushed_ = false;
         return;
     }
@@ -3734,6 +4204,60 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
         const QPointF delta = screenPos - panLastScreen_;
         panLastScreen_ = screenPos;
         scrollBy(delta.x(), delta.y());
+        return;
+    }
+    if (cropActive_ && (cropDragHandle_ != ResizeCorner::None || cropDraggingInside_)) {
+        if (auto cropImg = activeCropImage()) {
+            const QPointF uv = worldToCropUV(*cropImg, worldPos);
+            constexpr double kMinUV = 0.05;
+            QRectF nr = cropStartNormRect_;
+            if (cropDraggingInside_) {
+                const double dx = uv.x() - cropDragStartUV_.x();
+                const double dy = uv.y() - cropDragStartUV_.y();
+                const double nx = std::clamp(nr.left() + dx, 0.0, 1.0 - nr.width());
+                const double ny = std::clamp(nr.top() + dy, 0.0, 1.0 - nr.height());
+                nr.moveTo(nx, ny);
+            } else {
+                const bool dragL = (cropDragHandle_ == ResizeCorner::Left || cropDragHandle_ == ResizeCorner::TopLeft || cropDragHandle_ == ResizeCorner::BottomLeft);
+                const bool dragR = (cropDragHandle_ == ResizeCorner::Right || cropDragHandle_ == ResizeCorner::TopRight || cropDragHandle_ == ResizeCorner::BottomRight);
+                const bool dragT = (cropDragHandle_ == ResizeCorner::Top || cropDragHandle_ == ResizeCorner::TopLeft || cropDragHandle_ == ResizeCorner::TopRight);
+                const bool dragB = (cropDragHandle_ == ResizeCorner::Bottom || cropDragHandle_ == ResizeCorner::BottomLeft || cropDragHandle_ == ResizeCorner::BottomRight);
+                if (dragL) nr.setLeft(std::clamp(uv.x(), 0.0, nr.right() - kMinUV));
+                if (dragR) nr.setRight(std::clamp(uv.x(), nr.left() + kMinUV, 1.0));
+                if (dragT) nr.setTop(std::clamp(uv.y(), 0.0, nr.bottom() - kMinUV));
+                if (dragB) nr.setBottom(std::clamp(uv.y(), nr.top() + kMinUV, 1.0));
+            }
+            cropNormRect_ = nr;
+            update();
+            return;
+        }
+    }
+    if (snipActive_) {
+        snipEndScreen_ = screenPos;
+        update();
+        return;
+    }
+    if (resizingSelection_ && resizeCorner_ == ResizeCorner::Rotate && !resizeStartItems_.isEmpty()) {
+        if (!resizeUndoPushed_) { pushUndo(); resizeUndoPushed_ = true; }
+        const double curDeg = std::atan2(worldPos.y() - rotatePivot_.y(), worldPos.x() - rotatePivot_.x()) * 180.0 / 3.14159265358979323846;
+        double delta = curDeg - rotateStartAngleDeg_;
+        while (delta > 180.0) delta -= 360.0;
+        while (delta <= -180.0) delta += 360.0;
+        if (mods.testFlag(Qt::ShiftModifier)) {
+            delta = std::round(delta / 15.0) * 15.0;
+        }
+        rotateCurrentDeltaDeg_ = delta;
+        for (const auto& target : resizeStartItems_) {
+            const auto& it = target.live;
+            const auto& orig = target.orig;
+            if (!it || !orig) continue;
+            QImage keptImg = std::move(it->cachedImage);
+            *it = *orig->clone();
+            it->cachedImage = std::move(keptImg);
+            it->rotateAround(rotatePivot_, delta);
+        }
+        emit boardModified();
+        update();
         return;
     }
     if (resizingSelection_ && resizeCorner_ != ResizeCorner::None && !resizeStartItems_.isEmpty()) {
@@ -3829,7 +4353,6 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
             }
             it->invalidateGeometry();
         }
-        markSpatialDirty();
         emit boardModified();
         update();
         return;
@@ -3843,7 +4366,6 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
                 it->translate(delta.x(), delta.y());
             }
         }
-        markSpatialDirty();
         emit boardModified();
         update();
         return;
@@ -3990,14 +4512,16 @@ void SlateCanvas::handleMove(const QPointF& screenPos, Qt::MouseButtons buttons,
         double maxBottom = -1e18;
         for (const auto& t : spacerDragTargets_) {
             if (!t.live || !t.orig) continue;
+            QImage keptImg = std::move(t.live->cachedImage);
             *t.live = *t.orig->clone();
+            t.live->cachedImage = std::move(keptImg);
             t.live->translate(0.0, spacerDeltaY_);
             maxBottom = std::max(maxBottom, t.live->boundingRect().bottom());
         }
         if (layoutMode == "continuous" && !hasPdf() && !spacerDragTargets_.isEmpty()) {
             maybeExpandContinuousPages(maxBottom);
         }
-        markSpatialDirty();
+        invalidateStaticCache();
         emit boardModified();
         update();
         return;
@@ -4029,6 +4553,7 @@ void SlateCanvas::handleRelease(const QPointF& releasePos) {
     if (spacingActive_) {
         spacingActive_ = false;
         spacerDragTargets_.clear();
+        markSpatialDirty();
         update();
         return;
     }
@@ -4046,8 +4571,32 @@ void SlateCanvas::handleRelease(const QPointF& releasePos) {
         }
     }
     if (panning_) { panning_ = false; endCameraMotion(); updateToolCursor(); return; }
-    if (resizingSelection_) { resizingSelection_ = false; resizeCorner_ = ResizeCorner::None; resizeStartItems_.clear(); updateToolCursor(); return; }
-    if (draggingSelection_) { draggingSelection_ = false; updateToolCursor(); return; }
+    if (cropActive_ && (cropDragHandle_ != ResizeCorner::None || cropDraggingInside_)) {
+        cropDragHandle_ = ResizeCorner::None;
+        cropDraggingInside_ = false;
+        updateToolCursor();
+        return;
+    }
+    if (snipActive_) {
+        snipActive_ = false;
+        const QRectF sr = QRectF(snipStartScreen_, snipEndScreen_).normalized();
+        update();
+        if (sr.width() >= 12.0 && sr.height() >= 12.0) {
+            const QRectF wr(screenToWorld(sr.topLeft()), screenToWorld(sr.bottomRight()));
+            const QByteArray png = renderWorldRegionToPng(wr, 2.0, true);
+            if (!png.isEmpty()) {
+                QImage clipImg;
+                if (clipImg.loadFromData(png, "PNG")) {
+                    if (auto* cb = QApplication::clipboard()) cb->setImage(clipImg);
+                }
+                emit regionSnipped(png, wr.size());
+            }
+        }
+        updateToolCursor();
+        return;
+    }
+    if (resizingSelection_) { resizingSelection_ = false; resizeCorner_ = ResizeCorner::None; rotateCurrentDeltaDeg_ = 0.0; resizeStartItems_.clear(); markSpatialDirty(); update(); updateToolCursor(); return; }
+    if (draggingSelection_) { draggingSelection_ = false; markSpatialDirty(); update(); updateToolCursor(); return; }
     if (marqueeActive_) {
         marqueeActive_ = false;
         selectedIds.clear();
@@ -4802,6 +5351,8 @@ void SlateCanvas::keyPressEvent(QKeyEvent* event) {
         updateToolCursor();
     } else if (event->key() == Qt::Key_Escape) {
         cancelActiveOrSelection();
+    } else if (cropActive_ && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
+        applyImageCrop();
     } else if (event->key() == Qt::Key_A && event->modifiers().testFlag(Qt::ControlModifier)) {
         selectAll();
     } else if (event->key() == Qt::Key_Delete || event->key() == Qt::Key_Backspace) {

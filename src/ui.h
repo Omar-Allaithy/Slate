@@ -24,10 +24,40 @@ class QScrollBar;
 class QShortcut;
 class QSlider;
 class QStackedWidget;
+class QTabBar;
 class QToolButton;
 class QTreeView;
 
 namespace slate {
+
+class SlateTitleBar : public QWidget {
+    Q_OBJECT
+public:
+    explicit SlateTitleBar(const ThemePalette& theme, QWidget* parent = nullptr);
+    void setTheme(const ThemePalette& theme);
+    ThemePalette theme() const { return theme_; }
+
+protected:
+    void paintEvent(QPaintEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+    void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+
+private:
+    ThemePalette theme_;
+    QPointF pressPos_;
+    bool dragStarted_ = false;
+};
+
+struct SlateTabDoc {
+    BoardState state;
+    SlateCanvas::TabUndoState history;
+    QString filePath;
+    QString title = "Untitled 1";
+    bool dirty = false;
+    int currentPageIdx = 0;
+};
 
 class FloatingCard : public QWidget {
     Q_OBJECT
@@ -68,10 +98,18 @@ public:
     void openFile(const QString& path);
     void togglePdfSidebar(int tabIdx = -1);
     bool isPdfSidebarVisible() const;
+    void toggleFullscreen();
     void runAutoSaveTick();
     void activateFavoriteSlot(int idx);
     void pinCurrentToolAsFavorite();
     void cycleFavorites();
+    int tabCount() const { return static_cast<int>(tabs_.size()); }
+    int activeTabIndex() const { return activeTabIdx_; }
+    int addNewTab(bool switchTo = true);
+    bool switchToTab(int idx);
+    bool closeTab(int idx);
+    bool sendPdfPagesToTab(const QVector<int>& pageItemIndices, int targetTabIdx = -1);
+    bool sendPngToTab(const QByteArray& pngBytes, const QSizeF& worldSize, int targetTabIdx = -1);
     QDialog* createExportOptionsDialog(SlateExportOptions::Format fmt, SlateExportOptions* optsTarget);
     bool promptExportOptions(SlateExportOptions::Format fmt, SlateExportOptions& optsOut);
 
@@ -83,8 +121,12 @@ protected:
     bool eventFilter(QObject* obj, QEvent* event) override;
 
 private:
-    void toggleFullscreen();
     void finishExitFullscreenRestore();
+    void buildTitleBar(QWidget* shellParent);
+    void syncTitleBarControls();
+    void showTabsPopupMenu(QWidget* anchor);
+    int titleBarTopOffset() const;
+    Qt::Edges resizeEdgesAt(const QPoint& winPos) const;
     void loadPrefs();
     void savePrefs();
     void applyTheme(bool updateCanvasBg = false);
@@ -106,12 +148,22 @@ private:
     void buildProgressPill();
     void buildFavoritesBar();
     void rebuildFavoritesBar();
+    void buildDocTabBar();
+    void rebuildDocTabBar();
+    void saveActiveTabSnapshot();
+    void loadTabIntoCanvas(int idx);
+    QString deriveTabTitle(const SlateTabDoc& tab, int index) const;
+    void buildSnipBar();
+    void rebuildSnipBar();
+    QVector<int> selectedPdfPageItemIndices() const;
+    void promptSendPdfPages(const QVector<int>& pageIndices);
     void buildPdfSidebar();
     void updatePdfThumbGrid();
     void setPdfSidebarTab(int tabIdx);
     void syncPdfSidebarVisibility();
     void syncPdfModels(bool attach);
     void rebuildPdfThumbnails();
+    std::pair<int, int> visibleThumbRowRange(int total) const;
     void queueVisibleThumbnails();
     void processNextThumbnailBatch();
     void syncPdfThumbSelection(int cur);
@@ -164,6 +216,16 @@ private:
     FloatingCard* imageBar_ = nullptr;
     FloatingCard* zoomPill_ = nullptr;
     FloatingCard* favoritesBar_ = nullptr;
+    SlateTitleBar* titleBar_ = nullptr;
+    QLabel* titleIconLbl_ = nullptr;
+    QLabel* titleCaptionLbl_ = nullptr;
+    QToolButton* titleNewTabBtn_ = nullptr;
+    QToolButton* titleMinBtn_ = nullptr;
+    QToolButton* titleMaxBtn_ = nullptr;
+    QToolButton* titleCloseBtn_ = nullptr;
+    QWidget* docTabBar_ = nullptr;
+    FloatingCard* snipBar_ = nullptr;
+    bool resizeEdgeCursorActive_ = false;
     FloatingCard* progressPill_ = nullptr;
     FloatingCard* backToPdfPill_ = nullptr;
     QPushButton* backToPdfBtn_ = nullptr;
@@ -171,11 +233,18 @@ private:
     QPropertyAnimation* pdfSidebarAnim_ = nullptr;
     QPropertyAnimation* bgPopoverAnim_ = nullptr;
     int activeFavIdx_ = -1;
+    QVector<SlateTabDoc> tabs_;
+    int activeTabIdx_ = 0;
+    QByteArray pendingSnipPng_;
+    QSizeF pendingSnipWorldSize_;
+    QPushButton* thumbSendBtn_ = nullptr;
     QLabel* progressLbl_ = nullptr;
     QScrollBar* vScroll_ = nullptr;
     QLabel* zoomLbl_ = nullptr;
     QWidget* leftPdfSep_ = nullptr;
     QToolButton* pdfBtn_ = nullptr;
+    QWidget* leftTabSep_ = nullptr;
+    QToolButton* tabsFsBtn_ = nullptr;
     QWidget* pageSep_ = nullptr;
     QToolButton* pagePrevBtn_ = nullptr;
     QLabel* pageHudLbl_ = nullptr;
@@ -197,6 +266,7 @@ private:
     bool pdfSidebarOpen_ = false;
     int pdfSidebarTab_ = 0;
     bool syncingPdfSidebar_ = false;
+    bool restoringTab_ = false;
     QToolButton* pdfTabBtns_[3] = {nullptr, nullptr, nullptr};
     QStackedWidget* pdfStack_ = nullptr;
     QListWidget* pdfThumbList_ = nullptr;

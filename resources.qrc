@@ -7,6 +7,7 @@
     <file alias="icons/ui/chevron_right.svg">src/icons/chevron_right.svg</file>
     <file alias="icons/ui/coord2d.svg">src/icons/coord2d.svg</file>
     <file alias="icons/ui/coord3d.svg">src/icons/coord3d.svg</file>
+    <file alias="icons/ui/crop.svg">src/icons/crop.svg</file>
     <file alias="icons/ui/diamond.svg">src/icons/diamond.svg</file>
     <file alias="icons/ui/ellipse.svg">src/icons/ellipse.svg</file>
     <file alias="icons/ui/eraser.svg">src/icons/eraser.svg</file>
@@ -27,8 +28,11 @@
     <file alias="icons/ui/plus.svg">src/icons/plus.svg</file>
     <file alias="icons/ui/rect.svg">src/icons/rect.svg</file>
     <file alias="icons/ui/redo.svg">src/icons/redo.svg</file>
+    <file alias="icons/ui/rotate_cw.svg">src/icons/rotate_cw.svg</file>
+    <file alias="icons/ui/scissors.svg">src/icons/scissors.svg</file>
     <file alias="icons/ui/search.svg">src/icons/search.svg</file>
     <file alias="icons/ui/select.svg">src/icons/select.svg</file>
+    <file alias="icons/ui/snip.svg">src/icons/scissors.svg</file>
     <file alias="icons/ui/settings.svg">src/icons/settings.svg</file>
     <file alias="icons/ui/sidebar.svg">src/icons/sidebar.svg</file>
     <file alias="icons/ui/spacer.svg">src/icons/spacer.svg</file>

@@ -26,6 +26,7 @@ const QVector<TabletActionDef>& tabletActionDefs() {
         {"highlighter", "Highlighter", true},
         {"shape", "Shape Tool", true},
         {"spacer", "Insert Space Tool", true},
+        {"snip", "Snip Area to Tab / Clipboard", true},
         {"laser", "Laser Pointer", true},
         {"undo", "Undo", false},
         {"redo", "Redo", false},

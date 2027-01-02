@@ -24,6 +24,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPdfBookmarkModel>
 #include <QPdfDocument>
@@ -36,6 +37,7 @@
 #include <QSettings>
 #include <QShortcut>
 #include <QShowEvent>
+#include <QWindow>
 #include <functional>
 #include <QSlider>
 #include <QSpinBox>
@@ -107,6 +109,111 @@ void FloatingCard::paintEvent(QPaintEvent*) {
     p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), std::max(4.0, radius_ - 0.5), std::max(4.0, radius_ - 0.5));
 }
 
+SlateTitleBar::SlateTitleBar(const ThemePalette& theme, QWidget* parent)
+    : QWidget(parent), theme_(theme) {
+    setFixedHeight(36);
+    setMouseTracking(true);
+}
+
+void SlateTitleBar::setTheme(const ThemePalette& theme) {
+    theme_ = theme;
+    update();
+}
+
+void SlateTitleBar::paintEvent(QPaintEvent*) {
+    QPainter p(this);
+    const QColor barBg = theme_.isDark ? QColor("#12151E") : QColor("#E4E8F0");
+    const QColor sep = theme_.isDark ? QColor(255, 255, 255, 22) : QColor(15, 23, 42, 22);
+    p.fillRect(rect(), barBg);
+    p.fillRect(QRect(0, height() - 1, width(), 1), sep);
+}
+
+void SlateTitleBar::mousePressEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        if (QWidget* w = window()) {
+            const Qt::Edges edges = Qt::Edges();
+            Q_UNUSED(edges);
+            const QPoint gp = event->position().toPoint();
+            const bool onChild = childAt(gp) != nullptr && childAt(gp)->objectName() != "docTabBar" &&
+                                 childAt(gp)->objectName() != "titleCaptionLbl";
+            if (!onChild) {
+                pressPos_ = event->globalPosition();
+                dragStarted_ = false;
+                event->accept();
+                return;
+            }
+        }
+    }
+    QWidget::mousePressEvent(event);
+}
+
+void SlateTitleBar::mouseMoveEvent(QMouseEvent* event) {
+    if ((event->buttons() & Qt::LeftButton) && !dragStarted_) {
+        if ((event->globalPosition() - pressPos_).manhattanLength() >= 4.0) {
+            dragStarted_ = true;
+            if (QWidget* w = window()) {
+                if (QWindow* wh = w->windowHandle()) {
+                    wh->startSystemMove();
+                }
+            }
+            event->accept();
+            return;
+        }
+    }
+    QWidget::mouseMoveEvent(event);
+}
+
+void SlateTitleBar::mouseReleaseEvent(QMouseEvent* event) {
+    dragStarted_ = false;
+    QWidget::mouseReleaseEvent(event);
+}
+
+void SlateTitleBar::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        const QPoint lp = event->position().toPoint();
+        QWidget* child = childAt(lp);
+        if (!child || child->objectName() == "docTabBar" || child->objectName() == "titleCaptionLbl") {
+            if (QWidget* w = window()) {
+                if (w->isFullScreen()) {
+                    if (auto* mw = qobject_cast<SlateMainWindow*>(w)) mw->toggleFullscreen();
+                } else if (w->isMaximized()) {
+                    w->showNormal();
+                } else {
+                    w->showMaximized();
+                }
+            }
+            event->accept();
+            return;
+        }
+    }
+    QWidget::mouseDoubleClickEvent(event);
+}
+
+static QIcon makeTitleCtrlIcon(const QString& kind, const QColor& fg) {
+    constexpr int sz = 14;
+    constexpr int dpr = 2;
+    QPixmap pm(sz * dpr, sz * dpr);
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, kind == "close");
+    p.setPen(QPen(fg, 1.35, Qt::SolidLine, Qt::RoundCap, Qt::MiterJoin));
+    p.setBrush(Qt::NoBrush);
+    if (kind == "min") {
+        p.drawLine(QPointF(2.5, 7.5), QPointF(11.5, 7.5));
+    } else if (kind == "max") {
+        p.drawRect(QRectF(2.5, 2.5, 9.0, 9.0));
+    } else if (kind == "restore") {
+        p.drawRect(QRectF(2.0, 4.5, 7.5, 7.5));
+        p.drawPolyline(QPolygonF({QPointF(4.5, 4.5), QPointF(4.5, 2.0), QPointF(12.0, 2.0), QPointF(12.0, 9.5), QPointF(9.5, 9.5)}));
+    } else if (kind == "close") {
+        p.drawLine(QPointF(3.0, 3.0), QPointF(11.0, 11.0));
+        p.drawLine(QPointF(11.0, 3.0), QPointF(3.0, 11.0));
+    }
+    p.end();
+    return QIcon(pm);
+}
+
 static QIcon makeStrokeDotIcon(double diameter, const QColor& col) {
     constexpr int sz = 24;
     constexpr int dpr = 2;
@@ -164,6 +271,7 @@ static QIcon makeNoFillCircleIcon(int boxPx, const QColor& glyphCol) {
 
 SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
     initSlateResources();
+    setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::WindowMinMaxButtonsHint | Qt::WindowCloseButtonHint);
     setWindowTitle("Slate");
     setWindowIcon(QIcon(":/icons/slate-whiteboard.svg"));
     resize(1320, 820);
@@ -173,8 +281,17 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
     theme = prefs.value("theme", "dark").toString() == "light" ? lightTheme() : darkTheme();
     theme = withAccent(theme, prefs.value("accent_color", "#3B82F6").toString());
 
-    canvas = new SlateCanvas(theme, this);
-    setCentralWidget(canvas);
+    auto* shell = new QWidget(this);
+    shell->setObjectName("windowShell");
+    auto* shellLay = new QVBoxLayout(shell);
+    shellLay->setContentsMargins(0, 0, 0, 0);
+    shellLay->setSpacing(0);
+
+    buildTitleBar(shell);
+    canvas = new SlateCanvas(theme, shell);
+    shellLay->addWidget(titleBar_);
+    shellLay->addWidget(canvas, 1);
+    setCentralWidget(shell);
     applyDocDefaultsToCanvas();
 
     vScroll_ = new QScrollBar(Qt::Vertical, this);
@@ -188,6 +305,8 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
     buildImageBar();
     buildZoomBar();
     buildFavoritesBar();
+    buildDocTabBar();
+    buildSnipBar();
     buildProgressPill();
     backToPdfPill_ = new FloatingCard(theme, 13.0, this);
     backToPdfPill_->setObjectName("backToPdfPill");
@@ -207,9 +326,15 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
         backToPdfPill_->hide();
     }
     buildPdfSidebar();
-    for (QWidget* card : QVector<QWidget*>{leftPill_, toolDock_, rightPill_, drawer_, bgPopover_, imageBar_, zoomPill_, favoritesBar_, backToPdfPill_, pdfSidebar_}) {
+    for (QWidget* card : QVector<QWidget*>{leftPill_, toolDock_, rightPill_, drawer_, bgPopover_, imageBar_, zoomPill_, favoritesBar_, snipBar_, backToPdfPill_, pdfSidebar_}) {
         if (card) card->installEventFilter(this);
     }
+    if (canvas) canvas->installEventFilter(this);
+    if (titleBar_) titleBar_->installEventFilter(this);
+    tabs_.resize(1);
+    tabs_[0].title = QStringLiteral("Untitled 1");
+    rebuildDocTabBar();
+    syncTitleBarControls();
     padWatcher_ = new TabletPadWatcher(this);
     connect(padWatcher_, &TabletPadWatcher::tabletPadButtonEvent, this, [this](int idx, bool pressed) {
         if (!isActiveWindow()) return;
@@ -221,7 +346,8 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
         const QStringList padModes = prefs.value("tablet_btn_modes", QStringList{}).toStringList();
         const QString mode = (idx >= 0 && idx < padModes.size()) ? padModes[idx] : QStringLiteral("toggle");
         const bool isTool = (act == "pen" || act == "highlighter" || act == "laser" ||
-                             act == "eraser" || act == "select" || act == "pan" || act == "shape" || act == "spacer");
+                             act == "eraser" || act == "select" || act == "pan" ||
+                             act == "shape" || act == "spacer" || act == "snip");
         if (isTool && mode == "hold") {
             canvas->setTemporaryTool(pressed ? act : QString());
             return;
@@ -252,12 +378,26 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
         syncToolButtons();
         closeDrawer();
     });
+    connect(canvas, &SlateCanvas::imageCropModeChanged, this, [this](bool) {
+        if (imageBar_ && imageBar_->isVisible()) rebuildImageBar();
+        relayout();
+    });
+    connect(canvas, &SlateCanvas::regionSnipped, this, [this](const QByteArray& png, const QSizeF& worldSize) {
+        pendingSnipPng_ = png;
+        pendingSnipWorldSize_ = worldSize;
+        rebuildSnipBar();
+        if (snipBar_) {
+            snipBar_->show();
+            snipBar_->raise();
+        }
+        relayout();
+    });
     connect(canvas, &SlateCanvas::temporaryToolChanged, this, [this](const QString& key) {
         tempToolHighlight_ = key;
         syncToolButtons();
     });
     connect(canvas, &SlateCanvas::boardModified, this, [this]() {
-        markDirty(true);
+        if (!restoringTab_) markDirty(true);
     });
     connect(canvas, &SlateCanvas::scrollChanged, this, &SlateMainWindow::syncScrollBar);
     connect(canvas, &SlateCanvas::pdfDocumentAboutToClear, this, [this]() { syncPdfModels(false); });
@@ -303,6 +443,7 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
     connect(canvas, &SlateCanvas::asyncTaskFinished, this, [this](bool ok, const QString& msg) {
         if (progressPill_) progressPill_->hide();
         syncScrollBar();
+        rebuildDocTabBar();
         if (!ok && !msg.isEmpty() && msg != "Cancelled") {
             QMessageBox::warning(this, "PDF Import Failed", msg);
         }
@@ -343,6 +484,20 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
     bindKey("K", [this]() { selectTool("laser", false); }, true);
     bindKey("E", [this]() { selectTool("eraser", false); }, true);
     bindKey("G", [this]() { selectTool("spacer", false); }, true);
+    bindKey("X", [this]() { selectTool("snip", false); }, true);
+    bindKey("Ctrl+T", [this]() { addNewTab(true); });
+    bindKey("Ctrl+W", [this]() { closeTab(activeTabIdx_); });
+    bindKey("Ctrl+Tab", [this]() {
+        if (tabs_.size() > 1) switchToTab((activeTabIdx_ + 1) % tabs_.size());
+    });
+    bindKey("Ctrl+Shift+Tab", [this]() {
+        if (tabs_.size() > 1) switchToTab((activeTabIdx_ - 1 + tabs_.size()) % tabs_.size());
+    });
+    for (int i = 0; i < 9; ++i) {
+        bindKey(QString("Ctrl+%1").arg(i + 1), [this, i]() {
+            if (i < tabs_.size()) switchToTab(i);
+        });
+    }
     bindKey("R", [this]() { selectTool("shape", false); }, true);
     bindKey("O", [this]() { canvas->shapeType = "ellipse"; selectTool("shape", false); }, true);
     bindKey("D", [this]() { canvas->shapeType = "diamond"; selectTool("shape", false); }, true);
@@ -359,7 +514,10 @@ SlateMainWindow::SlateMainWindow(QWidget* parent) : QMainWindow(parent) {
         syncToolButtons();
     }, true);
     bindKey("Escape", [this]() {
-        if (drawerOpen_) closeDrawer();
+        if (snipBar_ && snipBar_->isVisible()) {
+            snipBar_->hide();
+            relayout();
+        } else if (drawerOpen_) closeDrawer();
         else if (bgPopoverOpen_) toggleBgPopover();
         else if (pdfSidebarOpen_) togglePdfSidebar();
         else canvas->cancelActiveOrSelection();
@@ -472,6 +630,8 @@ void SlateMainWindow::loadPrefs() {
     prefs["allow_pdf_only_pan_x"] = qs.value("allow_pdf_only_pan_x", false);
     prefs["start_maximized"] = qs.value("start_maximized", true);
     prefs["show_favorites_bar"] = qs.value("show_favorites_bar", true);
+    prefs["tab_bar_mode"] = qs.value("tab_bar_mode", "multi");
+    prefs["switch_tab_on_send"] = qs.value("switch_tab_on_send", true);
     prefs["favorite_pen_slots"] = qs.value("favorite_pen_slots", QStringList{
         "pen|auto|4|solid",
         "pen|#F43F5E|4|solid",
@@ -487,7 +647,7 @@ void SlateMainWindow::loadPrefs() {
     prefs["pressure_sensitivity"] = qs.value("pressure_sensitivity", true);
     prefs["tilt_sensitivity"] = qs.value("tilt_sensitivity", true);
     prefs["smooth_ink"] = qs.value("smooth_ink", true);
-    prefs["stroke_stabilizer"] = qs.value("stroke_stabilizer", 45);
+    prefs["stroke_stabilizer"] = qs.value("stroke_stabilizer", 0);
     prefs["pressure_curve"] = qs.value("pressure_curve", 1.0);
     prefs["ink_prediction"] = qs.value("ink_prediction", true);
     prefs["shape_snap"] = qs.value("shape_snap", true);
@@ -576,7 +736,7 @@ void SlateMainWindow::applyDocDefaultsToCanvas() {
     canvas->pressureSensitivity = prefs.value("pressure_sensitivity", true).toBool();
     canvas->tiltSensitivity = prefs.value("tilt_sensitivity", true).toBool();
     canvas->smoothInk = prefs.value("smooth_ink", true).toBool();
-    canvas->strokeStabilizer = std::clamp(prefs.value("stroke_stabilizer", 45).toInt(), 0, 100) / 100.0;
+    canvas->strokeStabilizer = std::clamp(prefs.value("stroke_stabilizer", 0).toInt(), 0, 100) / 100.0;
     canvas->pressureGamma = std::clamp(prefs.value("pressure_curve", 1.0).toDouble(), 0.5, 2.0);
     canvas->inkPrediction = prefs.value("ink_prediction", true).toBool();
     canvas->shapeSnap = prefs.value("shape_snap", true).toBool();
@@ -597,9 +757,11 @@ void SlateMainWindow::applyTheme(bool updateCanvasBg) {
     theme = prefs.value("theme", "dark").toString() == "light" ? lightTheme() : darkTheme();
     theme = withAccent(theme, prefs.value("accent_color", "#3B82F6").toString());
 
-    for (auto* card : {leftPill_, toolDock_, rightPill_, drawer_, bgPopover_, imageBar_, zoomPill_, favoritesBar_, progressPill_, backToPdfPill_, pdfSidebar_}) {
+    for (auto* card : {leftPill_, toolDock_, rightPill_, drawer_, bgPopover_, imageBar_, zoomPill_, favoritesBar_, snipBar_, progressPill_, backToPdfPill_, pdfSidebar_}) {
         if (card) card->setTheme(theme);
     }
+    if (titleBar_) titleBar_->setTheme(theme);
+    syncTitleBarControls();
     canvas->setTheme(theme, updateCanvasBg);
     canvas->allowPdfOnlyPanX = prefs.value("allow_pdf_only_pan_x", false).toBool();
     canvas->clampPdfOnlyPanOffset();
@@ -609,7 +771,7 @@ void SlateMainWindow::applyTheme(bool updateCanvasBg) {
     canvas->pressureSensitivity = prefs.value("pressure_sensitivity", true).toBool();
     canvas->tiltSensitivity = prefs.value("tilt_sensitivity", true).toBool();
     canvas->smoothInk = prefs.value("smooth_ink", true).toBool();
-    canvas->strokeStabilizer = std::clamp(prefs.value("stroke_stabilizer", 45).toInt(), 0, 100) / 100.0;
+    canvas->strokeStabilizer = std::clamp(prefs.value("stroke_stabilizer", 0).toInt(), 0, 100) / 100.0;
     canvas->pressureGamma = std::clamp(prefs.value("pressure_curve", 1.0).toDouble(), 0.5, 2.0);
     canvas->inkPrediction = prefs.value("ink_prediction", true).toBool();
     canvas->shapeSnap = prefs.value("shape_snap", true).toBool();
@@ -638,9 +800,11 @@ void SlateMainWindow::applyTheme(bool updateCanvasBg) {
         "QSlider::handle:vertical { width: 14px; height: 14px; margin: 0 -5px; border-radius: 7px; background: %4; }"
         "QSlider::sub-page:vertical { background: %4; border-radius: 2px; }"
     ).arg(fg, hov, trackBg, acc);
-    for (auto* card : {leftPill_, rightPill_, zoomPill_, favoritesBar_, drawer_, imageBar_, progressPill_}) {
+    for (auto* card : {leftPill_, rightPill_, zoomPill_, favoritesBar_, snipBar_, drawer_, imageBar_, progressPill_}) {
         if (card && card->styleSheet() != qss) card->setStyleSheet(qss);
     }
+    rebuildDocTabBar();
+    if (snipBar_ && snipBar_->isVisible()) rebuildSnipBar();
     if (bgPopover_) {
         const QString popBg = theme.isDark ? "#222530" : "#F8FAFC";
         const QString popBorder = theme.isDark ? "rgba(255,255,255,34)" : "rgba(15,23,42,32)";
@@ -702,6 +866,10 @@ void SlateMainWindow::applyTheme(bool updateCanvasBg) {
         }
         if (auto* nextB = pdfSidebar_->findChild<QToolButton*>("pdfSearchNextBtn")) {
             nextB->setIcon(makeIcon("chevron_right", theme.text, 15));
+        }
+        if (thumbSendBtn_) {
+            thumbSendBtn_->setStyleSheet(QString("QPushButton { background: %1; color: #FFFFFF; border: none; border-radius: 7px; padding: 6px 10px; font-size: 12px; font-weight: 600; }")
+                                             .arg(acc));
         }
     }
     const auto rBtns = rightPill_->findChildren<QToolButton*>();
@@ -790,6 +958,21 @@ void SlateMainWindow::buildTopBars() {
     ll->addWidget(brand);
     ll->addWidget(leftPdfSep_);
     ll->addWidget(pdfBtn_);
+
+    leftTabSep_ = new QWidget(leftPill_);
+    leftTabSep_->setFixedSize(1, 18);
+    leftTabSep_->setStyleSheet(QString("background: %1;").arg(theme.separator.name(QColor::HexArgb)));
+    leftTabSep_->hide();
+
+    tabsFsBtn_ = new QToolButton(leftPill_);
+    tabsFsBtn_->setObjectName("tabsFullscreenBtn");
+    tabsFsBtn_->setCursor(Qt::PointingHandCursor);
+    tabsFsBtn_->setToolTip("Switch Tab in Fullscreen (Ctrl+Tab / Ctrl+1..9)");
+    tabsFsBtn_->hide();
+    connect(tabsFsBtn_, &QToolButton::clicked, this, [this]() { showTabsPopupMenu(tabsFsBtn_); });
+
+    ll->addWidget(leftTabSep_);
+    ll->addWidget(tabsFsBtn_);
     leftPill_->adjustSize();
 
     // Right pill: Background | Theme | Zen | Fullscreen
@@ -859,7 +1042,7 @@ void SlateMainWindow::buildToolBar() {
         {"select", "Select (S)"}, {"pan", "Pan (M)"},
         {"|", ""},
         {"pen", "Pen (P)"}, {"laser", "Laser Pointer (K)"},
-        {"shape", "Shapes (R)"}, {"eraser", "Eraser (E)"}, {"spacer", "Insert Space (G)"},
+        {"shape", "Shapes (R)"}, {"eraser", "Eraser (E)"}, {"spacer", "Insert Space (G)"}, {"snip", "Snip Area to Tab (X)"},
         {"|", ""},
         {"note", "Sticky Note (N)"}, {"text", "Text (T)"}, {"image", "Insert Image (I)"},
         {"|", ""},
@@ -1011,7 +1194,7 @@ void SlateMainWindow::buildDrawer() {
 void SlateMainWindow::populateDrawer() {
     const bool pinned = isToolPropsPinned();
     const QString t = canvas->tool;
-    if (!pinned && (t == "pan" || t == "laser" || t == "spacer")) {
+    if (!pinned && (t == "pan" || t == "laser" || t == "spacer" || t == "snip")) {
         if (drawerOpen_) closeDrawer();
         return;
     }
@@ -1052,6 +1235,7 @@ void SlateMainWindow::populateDrawer() {
         if (t == "pen" && canvas->penKind == "highlighter") badgeText = QStringLiteral("HIGHLIGHT");
         else if (t == "shape") badgeText = QStringLiteral("SHAPE");
         else if (t == "note") badgeText = QStringLiteral("NOTE");
+        else if (t == "snip") badgeText = QStringLiteral("SNIP");
         auto* tag = new QLabel(vertical ? badgeText.left(3) : badgeText, drawer_);
         tag->setObjectName("toolPropsBadge");
         tag->setAlignment(Qt::AlignCenter);
@@ -1109,11 +1293,12 @@ void SlateMainWindow::populateDrawer() {
         positionDrawerWidget();
     };
 
-    if (t == "pan" || t == "laser" || t == "spacer") {
+    if (t == "pan" || t == "laser" || t == "spacer" || t == "snip") {
         QString msg = "Drag canvas to pan";
         if (t == "laser") msg = QString("Fade %1 ms").arg(canvas->laserFadeMs);
         else if (t == "spacer") msg = "Drag vertically to shift content";
-        auto* info = new QLabel(vertical ? QStringLiteral("Move") : msg, drawer_);
+        else if (t == "snip") msg = "Drag rectangle to copy or send to tab";
+        auto* info = new QLabel(vertical ? (t == "snip" ? QStringLiteral("Snip") : QStringLiteral("Move")) : msg, drawer_);
         info->setStyleSheet(QString("font-size: 11px; color: %1; padding: 2px 4px;").arg(theme.textMuted.name()));
         lay->addWidget(info, 0, Qt::AlignCenter);
         info->show();
@@ -1548,7 +1733,7 @@ void SlateMainWindow::openDrawer() {
         return;
     }
     const QString t = canvas->tool;
-    if (t == "pan" || t == "laser" || t == "spacer") {
+    if (t == "pan" || t == "laser" || t == "spacer" || t == "snip") {
         closeDrawer();
         return;
     }
@@ -1613,6 +1798,9 @@ void SlateMainWindow::closeDrawer() {
 }
 
 void SlateMainWindow::selectTool(const QString& key, bool openDrawerIfSame) {
+    if (canvas && canvas->isImageCropActive() && key != "select") {
+        canvas->cancelImageCrop();
+    }
     const bool pinned = isToolPropsPinned();
     if (key == "highlighter") {
         const bool alreadyHl = (canvas->tool == "pen" && canvas->penKind == "highlighter");
@@ -1657,7 +1845,7 @@ void SlateMainWindow::selectTool(const QString& key, bool openDrawerIfSame) {
     if (pinned) {
         populateDrawer();
     } else if (wasOpen) {
-        if (key == "pan" || key == "laser" || key == "spacer") {
+        if (key == "pan" || key == "laser" || key == "spacer" || key == "snip") {
             closeDrawer();
         } else {
             populateDrawer();
@@ -1764,6 +1952,14 @@ void SlateMainWindow::rebuildBgPopoverContent() {
         pmRow->addWidget(dnBtn);
         pmRow->addWidget(delPageBtn);
         lay->addLayout(pmRow);
+
+        auto* sendPageBtn = makeChip("Send Page to Tab...", false);
+        sendPageBtn->setObjectName("bgSendPdfPageBtn");
+        sendPageBtn->setToolTip("Copy current PDF page (with annotations) to another tab or new scratch tab");
+        connect(sendPageBtn, &QPushButton::clicked, this, [this, curPdf]() {
+            promptSendPdfPages({curPdf});
+        });
+        lay->addWidget(sendPageBtn);
     }
 
     // Layout switcher
@@ -2134,6 +2330,31 @@ void SlateMainWindow::rebuildImageBar() {
     lay->setContentsMargins(14, 7, 14, 7);
     lay->setSpacing(8);
 
+    if (canvas->isImageCropActive()) {
+        auto* hint = new QLabel("Drag corners or edges to crop", imageBar_);
+        hint->setStyleSheet("font-size: 12px; font-weight: 600;");
+        auto* applyCropBtn = new QPushButton("Apply Crop", imageBar_);
+        applyCropBtn->setObjectName("cropApplyBtn");
+        applyCropBtn->setCursor(Qt::PointingHandCursor);
+        applyCropBtn->setStyleSheet(QString("QPushButton { background: %1; color: #FFFFFF; border: none; border-radius: 7px; padding: 4px 12px; font-size: 12px; font-weight: 600; }")
+                                        .arg(theme.accent.name()));
+        connect(applyCropBtn, &QPushButton::clicked, canvas, &SlateCanvas::applyImageCrop);
+
+        auto* cancelCropBtn = new QPushButton("Cancel", imageBar_);
+        cancelCropBtn->setObjectName("cropCancelBtn");
+        cancelCropBtn->setCursor(Qt::PointingHandCursor);
+        cancelCropBtn->setStyleSheet(QString("QPushButton { background: %1; color: %2; border: none; border-radius: 7px; padding: 4px 10px; font-size: 12px; font-weight: 600; }")
+                                         .arg(theme.hoverBg.name(QColor::HexArgb), theme.text.name()));
+        connect(cancelCropBtn, &QPushButton::clicked, canvas, &SlateCanvas::cancelImageCrop);
+
+        lay->addWidget(hint);
+        lay->addWidget(applyCropBtn);
+        lay->addWidget(cancelCropBtn);
+        for (auto* w : imageBar_->findChildren<QWidget*>()) w->show();
+        imageBar_->adjustSize();
+        return;
+    }
+
     const auto img = canvas->singleSelectedImage();
     if (img) {
         auto* lbl = new QLabel("Opacity", imageBar_);
@@ -2152,6 +2373,13 @@ void SlateMainWindow::rebuildImageBar() {
         lay->addWidget(lbl);
         lay->addWidget(imgOpacitySlider_);
         lay->addWidget(imgOpacityLbl_);
+
+        auto* cropBtn = new QToolButton(imageBar_);
+        cropBtn->setObjectName("imgCropBtn");
+        cropBtn->setIcon(makeIcon("crop", theme.text, 17));
+        cropBtn->setToolTip("Crop Image");
+        connect(cropBtn, &QToolButton::clicked, canvas, &SlateCanvas::startImageCrop);
+        lay->addWidget(cropBtn);
     } else {
         // Quick recolor swatches for selected strokes / shapes / notes / text
         QVector<QString> swatches;
@@ -2187,6 +2415,12 @@ void SlateMainWindow::rebuildImageBar() {
         lay->addWidget(custom);
     }
 
+    auto* rot90Btn = new QToolButton(imageBar_);
+    rot90Btn->setObjectName("rotate90Btn");
+    rot90Btn->setIcon(makeIcon("rotate_cw", theme.text, 17));
+    rot90Btn->setToolTip("Rotate 90° Clockwise");
+    connect(rot90Btn, &QToolButton::clicked, this, [this]() { canvas->rotateSelectedBy(90.0); });
+
     auto* dupBtn = new QToolButton(imageBar_);
     dupBtn->setText("Dup");
     dupBtn->setToolTip("Duplicate (Ctrl+D)");
@@ -2208,6 +2442,7 @@ void SlateMainWindow::rebuildImageBar() {
     delBtn->setToolTip("Delete (Del)");
     connect(delBtn, &QToolButton::clicked, canvas, &SlateCanvas::deleteSelected);
 
+    lay->addWidget(rot90Btn);
     lay->addWidget(dupBtn);
     lay->addWidget(frontBtn);
     lay->addWidget(backBtn);
@@ -2344,7 +2579,7 @@ void SlateMainWindow::cycleToolColor() {
         if (drawerOpen_) populateDrawer();
         return;
     }
-    if (t == "eraser" || t == "pan" || t == "select" || t == "laser" || t == "rainbow") return;
+    if (t == "eraser" || t == "pan" || t == "select" || t == "laser" || t == "rainbow" || t == "spacer" || t == "snip") return;
     if (t == "note") {
         const auto& pairs = stickyColors();
         if (!pairs.isEmpty()) {
@@ -2404,8 +2639,15 @@ void SlateMainWindow::changeEvent(QEvent* event) {
     QMainWindow::changeEvent(event);
     if (event->type() == QEvent::ActivationChange && padWatcher_) {
         padWatcher_->setWindowActive(isActiveWindow());
-    } else if (event->type() == QEvent::WindowStateChange && pendingExitFullscreenRestore_ && !isFullScreen()) {
-        finishExitFullscreenRestore();
+    } else if (event->type() == QEvent::WindowStateChange) {
+        if (titleBar_) {
+            titleBar_->setVisible(!zenMode_ && !isFullScreen());
+        }
+        syncTitleBarControls();
+        if (pendingExitFullscreenRestore_ && !isFullScreen()) {
+            finishExitFullscreenRestore();
+        }
+        relayout();
     }
 }
 
@@ -2433,7 +2675,7 @@ void SlateMainWindow::executeTabletAction(const QString& actionKey, bool isToolT
         setZenMode(!zenMode_);
     } else if (actionKey == "pen" || actionKey == "highlighter" || actionKey == "laser" ||
                actionKey == "eraser" || actionKey == "select" || actionKey == "pan" ||
-               actionKey == "shape" || actionKey == "spacer") {
+               actionKey == "shape" || actionKey == "spacer" || actionKey == "snip") {
         if (isToolToggle) {
             if (canvas->tool == actionKey) {
                 const QString restore = (preToggleTool_.isEmpty() || preToggleTool_ == actionKey)
@@ -2468,6 +2710,7 @@ void SlateMainWindow::toggleTheme() {
 
 void SlateMainWindow::setZenMode(bool enabled) {
     zenMode_ = enabled;
+    if (titleBar_) titleBar_->setVisible(!enabled && !isFullScreen());
     leftPill_->setVisible(!enabled);
     toolDock_->setVisible(!enabled);
     rightPill_->setVisible(!enabled);
@@ -2478,6 +2721,7 @@ void SlateMainWindow::setZenMode(bool enabled) {
     if (enabled) {
         closeDrawer();
         if (drawer_ && isToolPropsPinned()) drawer_->hide();
+        if (snipBar_) snipBar_->hide();
         if (bgPopoverOpen_) toggleBgPopover();
         if (pdfSidebarAnim_) pdfSidebarAnim_->stop();
         if (pdfSidebar_ && pdfSidebar_->isVisible()) pdfSidebar_->hide();
@@ -2539,6 +2783,18 @@ void SlateMainWindow::showMenu() {
           theme.isDark ? "rgba(255,255,255,30)" : "rgba(15,23,42,26)",
           theme.accent.name()));
 
+    menu.addAction("New Tab", QKeySequence("Ctrl+T"), this, [this]() { addNewTab(true); });
+    if (tabs_.size() > 1) {
+        auto* tabsMenu = menu.addMenu("Switch Tab");
+        for (int i = 0; i < tabs_.size(); ++i) {
+            const QString tName = QString("%1. %2").arg(i + 1).arg(deriveTabTitle(tabs_[i], i));
+            auto* act = tabsMenu->addAction(tName);
+            act->setCheckable(true);
+            act->setChecked(i == activeTabIdx_);
+            connect(act, &QAction::triggered, this, [this, i]() { switchToTab(i); });
+        }
+        menu.addAction("Close Tab", QKeySequence("Ctrl+W"), this, [this]() { closeTab(activeTabIdx_); });
+    }
     menu.addAction("New Board", QKeySequence("Ctrl+N"), this, &SlateMainWindow::actionNewBoard);
     menu.addAction("Open .slate...", QKeySequence("Ctrl+O"), this, &SlateMainWindow::actionOpenBoard);
     {
@@ -2627,8 +2883,9 @@ void SlateMainWindow::relayout() {
     const int w = width();
     const int h = height();
     if (!leftPill_ || !rightPill_ || !toolDock_ || !vScroll_) return;
-    leftPill_->move(16, 14);
-    rightPill_->move(w - rightPill_->width() - 16, 14);
+    const int topOff = titleBarTopOffset();
+    leftPill_->move(16, topOff + 14);
+    rightPill_->move(w - rightPill_->width() - 16, topOff + 14);
 
     syncToolBarOrientation();
     const QString mPos = resolvedMainToolbarPos();
@@ -2644,7 +2901,7 @@ void SlateMainWindow::relayout() {
             const int minX = leftPill_->geometry().right() + 10;
             const int maxX = rightPill_->geometry().left() - bw - 10;
             int x = (w - bw) / 2;
-            int y = 14;
+            int y = topOff + 14;
             if (maxX >= minX) x = std::clamp(x, minX, maxX);
             else {
                 x = std::max(12, (w - bw) / 2);
@@ -2679,6 +2936,14 @@ void SlateMainWindow::relayout() {
 
     if (topEdgeCard) placeHorizontalEdge(topEdgeCard, "top");
     if (botEdgeCard) placeHorizontalEdge(botEdgeCard, "bottom");
+
+    if (docTabBar_) {
+        const QString tabMode = prefs.value("tab_bar_mode", "multi").toString();
+        const bool showTabs = (tabMode == "always" || tabs_.size() > 1);
+        docTabBar_->setVisible(showTabs);
+        if (titleCaptionLbl_) titleCaptionLbl_->setVisible(!showTabs);
+        if (titleNewTabBtn_) titleNewTabBtn_->setVisible(!showTabs);
+    }
 
     if (zoomPill_) {
         if (zoomOn) {
@@ -2737,13 +3002,15 @@ void SlateMainWindow::relayout() {
 
     int favY = h - 60;
     if (favoritesBar_) {
-        const bool showFav = prefs.value("show_favorites_bar", true).toBool() && !zenMode_ && !(imageBar_ && imageBar_->isVisible());
+        const bool showFav = prefs.value("show_favorites_bar", true).toBool() && !zenMode_ &&
+                             !(imageBar_ && imageBar_->isVisible()) &&
+                             !(snipBar_ && snipBar_->isVisible());
         favoritesBar_->setVisible(showFav);
         if (showFav) {
             if (!botEdgeCard) {
                 favY = h - favoritesBar_->height() - 16;
             } else if (!topEdgeCard) {
-                favY = 14;
+                favY = topOff + 14;
             } else {
                 favY = botEdgeCard->geometry().top() - favoritesBar_->height() - 8;
             }
@@ -2754,6 +3021,17 @@ void SlateMainWindow::relayout() {
     if (imageBar_ && imageBar_->isVisible()) {
         const int botReserve = botEdgeCard ? (h - botEdgeCard->geometry().top() + 8) : 20;
         imageBar_->move((w - imageBar_->width()) / 2, h - imageBar_->height() - botReserve);
+    }
+
+    if (snipBar_ && snipBar_->isVisible()) {
+        snipBar_->adjustSize();
+        int anchorBottom = h - 16;
+        if (botEdgeCard) anchorBottom = std::min(anchorBottom, botEdgeCard->geometry().top() - 8);
+        if (imageBar_ && imageBar_->isVisible()) {
+            anchorBottom = std::min(anchorBottom, imageBar_->geometry().top() - 8);
+        }
+        snipBar_->move((w - snipBar_->width()) / 2, anchorBottom - snipBar_->height());
+        snipBar_->raise();
     }
 
     if (bgPopoverOpen_ && bgPopover_) {
@@ -2791,7 +3069,7 @@ void SlateMainWindow::relayout() {
         updatePdfThumbGrid();
     }
 
-    vScroll_->setGeometry(w - 14, 74, 10, std::max(80, h - 96));
+    vScroll_->setGeometry(w - 14, topOff + 74, 10, std::max(80, h - topOff - 96));
     syncScrollBar();
 }
 
@@ -2826,6 +3104,7 @@ void SlateMainWindow::finishExitFullscreenRestore() {
 void SlateMainWindow::toggleFullscreen() {
     if (isFullScreen()) {
         pendingExitFullscreenRestore_ = true;
+        if (titleBar_ && !zenMode_) titleBar_->show();
         showNormal();
         QTimer::singleShot(60, this, [this]() { finishExitFullscreenRestore(); });
     } else {
@@ -2834,8 +3113,11 @@ void SlateMainWindow::toggleFullscreen() {
         if (!wasMaximizedBeforeFs_ && width() >= 900 && height() >= 560) {
             normalGeomBeforeFs_ = geometry();
         }
+        if (titleBar_) titleBar_->hide();
         showFullScreen();
     }
+    syncTitleBarControls();
+    relayout();
 }
 
 void SlateMainWindow::resizeEvent(QResizeEvent* event) {
@@ -2843,7 +3125,60 @@ void SlateMainWindow::resizeEvent(QResizeEvent* event) {
     relayout();
 }
 
+int SlateMainWindow::titleBarTopOffset() const {
+    return (titleBar_ && titleBar_->isVisible()) ? titleBar_->height() : 0;
+}
+
+Qt::Edges SlateMainWindow::resizeEdgesAt(const QPoint& winPos) const {
+    if (isMaximized() || isFullScreen()) return {};
+    constexpr int m = 6;
+    Qt::Edges edges;
+    if (winPos.x() <= m) edges |= Qt::LeftEdge;
+    else if (winPos.x() >= width() - m) edges |= Qt::RightEdge;
+    if (winPos.y() <= m) edges |= Qt::TopEdge;
+    else if (winPos.y() >= height() - m) edges |= Qt::BottomEdge;
+    return edges;
+}
+
 bool SlateMainWindow::eventFilter(QObject* obj, QEvent* event) {
+    if ((obj == canvas || obj == titleBar_) && !isMaximized() && !isFullScreen()) {
+        if (event->type() == QEvent::MouseMove) {
+            auto* me = static_cast<QMouseEvent*>(event);
+            if (me->buttons() == Qt::NoButton && !(canvas && canvas->hasPendingEditActivity())) {
+                const QPoint wp = mapFromGlobal(me->globalPosition().toPoint());
+                const Qt::Edges edges = resizeEdgesAt(wp);
+                if (edges != Qt::Edges()) {
+                    Qt::CursorShape cs = Qt::ArrowCursor;
+                    if ((edges == (Qt::TopEdge | Qt::LeftEdge)) || (edges == (Qt::BottomEdge | Qt::RightEdge))) {
+                        cs = Qt::SizeFDiagCursor;
+                    } else if ((edges == (Qt::TopEdge | Qt::RightEdge)) || (edges == (Qt::BottomEdge | Qt::LeftEdge))) {
+                        cs = Qt::SizeBDiagCursor;
+                    } else if (edges.testFlag(Qt::LeftEdge) || edges.testFlag(Qt::RightEdge)) {
+                        cs = Qt::SizeHorCursor;
+                    } else {
+                        cs = Qt::SizeVerCursor;
+                    }
+                    resizeEdgeCursorActive_ = true;
+                    setCursor(cs);
+                    if (auto* wh = windowHandle()) wh->setCursor(cs);
+                } else if (resizeEdgeCursorActive_) {
+                    resizeEdgeCursorActive_ = false;
+                    unsetCursor();
+                    if (canvas && canvas->underMouse()) canvas->updateToolCursor(true);
+                }
+            }
+        } else if (event->type() == QEvent::MouseButtonPress) {
+            auto* me = static_cast<QMouseEvent*>(event);
+            if (me->button() == Qt::LeftButton && !(canvas && canvas->hasPendingEditActivity())) {
+                const QPoint wp = mapFromGlobal(me->globalPosition().toPoint());
+                const Qt::Edges edges = resizeEdgesAt(wp);
+                if (edges != Qt::Edges()) {
+                    if (auto* wh = windowHandle()) wh->startSystemResize(edges);
+                    return true;
+                }
+            }
+        }
+    }
     if (event->type() == QEvent::Leave || event->type() == QEvent::Hide) {
         if (obj == leftPill_ || obj == toolDock_ || obj == rightPill_ ||
             obj == drawer_ || obj == bgPopover_ || obj == imageBar_ || obj == zoomPill_ ||
@@ -2857,10 +3192,25 @@ bool SlateMainWindow::eventFilter(QObject* obj, QEvent* event) {
 }
 
 void SlateMainWindow::markDirty(bool dirty) {
+    bool uiChanged = (isDirty_ != dirty);
     isDirty_ = dirty;
+    if (activeTabIdx_ >= 0 && activeTabIdx_ < tabs_.size()) {
+        auto& tab = tabs_[activeTabIdx_];
+        const QString nextTitle = deriveTabTitle(tab, activeTabIdx_);
+        if (tab.dirty != dirty || tab.filePath != currentFilePath_ || tab.title != nextTitle) {
+            uiChanged = true;
+        }
+        tab.dirty = dirty;
+        tab.filePath = currentFilePath_;
+        tab.title = nextTitle;
+    }
+    if (!uiChanged) return;
     const QString name = currentFilePath_.isEmpty() ? QStringLiteral("Slate")
                                                     : QStringLiteral("Slate — %1").arg(QFileInfo(currentFilePath_).fileName());
-    setWindowTitle(isDirty_ ? (name + QStringLiteral(" •")) : name);
+    const QString fullTitle = isDirty_ ? (name + QStringLiteral(" •")) : name;
+    setWindowTitle(fullTitle);
+    if (titleCaptionLbl_) titleCaptionLbl_->setText(fullTitle);
+    rebuildDocTabBar();
 }
 
 bool SlateMainWindow::maybeSaveChanges() {
@@ -2880,12 +3230,18 @@ bool SlateMainWindow::maybeSaveChanges() {
 }
 
 void SlateMainWindow::closeEvent(QCloseEvent* event) {
-    if (maybeSaveChanges()) {
-        clearRecoveryFile();
-        event->accept();
-    } else {
-        event->ignore();
+    saveActiveTabSnapshot();
+    for (int i = 0; i < tabs_.size(); ++i) {
+        if (tabs_[i].dirty) {
+            if (i != activeTabIdx_) switchToTab(i);
+            if (!maybeSaveChanges()) {
+                event->ignore();
+                return;
+            }
+        }
     }
+    clearRecoveryFile();
+    event->accept();
 }
 
 void SlateMainWindow::actionNewBoard() {
@@ -2899,6 +3255,11 @@ void SlateMainWindow::actionNewBoard() {
     applyDocDefaultsToCanvas();
     canvas->resetView();
     clearRecoveryFile();
+    if (activeTabIdx_ >= 0 && activeTabIdx_ < tabs_.size()) {
+        tabs_[activeTabIdx_].filePath.clear();
+        tabs_[activeTabIdx_].state = canvas->snapshotState(false);
+        tabs_[activeTabIdx_].history = {};
+    }
     markDirty(false);
 }
 
@@ -2906,6 +3267,7 @@ void SlateMainWindow::openFile(const QString& path) {
     if (path.isEmpty() || !QFileInfo::exists(path)) return;
     if (path.endsWith(".pdf", Qt::CaseInsensitive)) {
         canvas->importPdfAsync(path);
+        rebuildDocTabBar();
         return;
     }
     BoardState state;
@@ -3000,7 +3362,7 @@ void SlateMainWindow::actionExportSvg() {
     const QString path = QFileDialog::getSaveFileName(this, "Export SVG", "slate-export.svg", "SVG Files (*.svg)");
     if (path.isEmpty()) return;
     QString err;
-    if (!exportSvgFile(path, canvas->snapshotState(), &err, opts)) QMessageBox::warning(this, "Export SVG Failed", err);
+    if (!exportSvgFile(path, canvas->snapshotState(false), &err, opts)) QMessageBox::warning(this, "Export SVG Failed", err);
 }
 
 struct FavSlotSpec {
@@ -3409,11 +3771,11 @@ QDialog* SlateMainWindow::createExportOptionsDialog(SlateExportOptions::Format f
 
     bodyRow->addWidget(previewFrame, 1);
 
-    const BoardState baseState = canvas->snapshotState();
+    const BoardState baseState = canvas->snapshotState(false);
     auto previewPageIdx = std::make_shared<int>(canvas->currentPageIdx);
     auto previewPageTotal = std::make_shared<int>(1);
 
-    auto buildCurOpts = [=]() {
+    auto buildCurOpts = [hasPdfDoc, withBgCheck, withPatCheck, bgCombo, customHex, patCombo, adaptCheck]() {
         SlateExportOptions o;
         if (hasPdfDoc) {
             o.withBackground = false;
@@ -3430,7 +3792,11 @@ QDialog* SlateMainWindow::createExportOptionsDialog(SlateExportOptions::Format f
         return o;
     };
 
-    auto updatePreview = [=, this]() {
+    auto updatePreview = [
+        this, buildCurOpts, hasPdfDoc, patCombo, withPatCheck, bgCombo, withBgCheck,
+        customBgBtn, baseState, previewLbl, pvImgLbl, previewPageIdx, previewPageTotal,
+        pvCaption, pvPrevBtn, pvNextBtn
+    ]() {
         const SlateExportOptions cur = buildCurOpts();
         if (!hasPdfDoc) {
             patCombo->setEnabled(withPatCheck->isChecked());
@@ -3476,7 +3842,8 @@ QDialog* SlateMainWindow::createExportOptionsDialog(SlateExportOptions::Format f
     };
 
     if (!hasPdfDoc) {
-        connect(bgCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), dlg, [=](int) {
+        connect(bgCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), dlg,
+                [this, bgCombo, customHex, customBgBtn, dlg, updatePreview](int) {
             if (bgCombo->currentData().toString() == "__custom__") {
                 const QColor c = SlateColorPickerDialog::getColor(QColor(*customHex), theme, dlg, "Pick Export Background");
                 if (c.isValid()) {
@@ -3486,7 +3853,8 @@ QDialog* SlateMainWindow::createExportOptionsDialog(SlateExportOptions::Format f
             }
             updatePreview();
         });
-        connect(customBgBtn, &QPushButton::clicked, dlg, [=]() {
+        connect(customBgBtn, &QPushButton::clicked, dlg,
+                [this, customHex, customBgBtn, dlg, updatePreview]() {
             const QColor c = SlateColorPickerDialog::getColor(QColor(*customHex), theme, dlg, "Pick Export Background");
             if (c.isValid()) {
                 *customHex = c.name();
@@ -3494,19 +3862,19 @@ QDialog* SlateMainWindow::createExportOptionsDialog(SlateExportOptions::Format f
                 updatePreview();
             }
         });
-        connect(withBgCheck, &QCheckBox::toggled, dlg, [=](bool) { updatePreview(); });
-        connect(withPatCheck, &QCheckBox::toggled, dlg, [=](bool) { updatePreview(); });
-        connect(patCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), dlg, [=](int) { updatePreview(); });
-        connect(adaptCheck, &QCheckBox::toggled, dlg, [=](bool) { updatePreview(); });
+        connect(withBgCheck, &QCheckBox::toggled, dlg, [updatePreview](bool) { updatePreview(); });
+        connect(withPatCheck, &QCheckBox::toggled, dlg, [updatePreview](bool) { updatePreview(); });
+        connect(patCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), dlg, [updatePreview](int) { updatePreview(); });
+        connect(adaptCheck, &QCheckBox::toggled, dlg, [updatePreview](bool) { updatePreview(); });
     }
 
-    connect(pvPrevBtn, &QPushButton::clicked, dlg, [=]() {
+    connect(pvPrevBtn, &QPushButton::clicked, dlg, [previewPageIdx, updatePreview]() {
         if (*previewPageIdx > 0) {
             --(*previewPageIdx);
             updatePreview();
         }
     });
-    connect(pvNextBtn, &QPushButton::clicked, dlg, [=]() {
+    connect(pvNextBtn, &QPushButton::clicked, dlg, [previewPageIdx, previewPageTotal, updatePreview]() {
         if (*previewPageIdx + 1 < *previewPageTotal) {
             ++(*previewPageIdx);
             updatePreview();
@@ -3539,7 +3907,7 @@ QDialog* SlateMainWindow::createExportOptionsDialog(SlateExportOptions::Format f
     root->addLayout(btnRow);
 
     connect(cancelBtn, &QPushButton::clicked, dlg, &QDialog::reject);
-    connect(okBtn, &QPushButton::clicked, dlg, [=]() {
+    connect(okBtn, &QPushButton::clicked, dlg, [optsTarget, buildCurOpts, dlg]() {
         if (optsTarget) *optsTarget = buildCurOpts();
         dlg->accept();
     });
@@ -3563,7 +3931,10 @@ void SlateMainWindow::buildPdfSidebar() {
     pdfSidebarAnim_->setEasingCurve(QEasingCurve::OutCubic);
     connect(pdfSidebarAnim_, &QPropertyAnimation::finished, this, [this]() {
         if (!pdfSidebarOpen_) pdfSidebar_->hide();
-        else updatePdfThumbGrid();
+        else {
+            updatePdfThumbGrid();
+            queueVisibleThumbnails();
+        }
     });
 
     auto* root = new QVBoxLayout(pdfSidebar_);
@@ -3594,12 +3965,18 @@ void SlateMainWindow::buildPdfSidebar() {
 
     pdfStack_ = new QStackedWidget(pdfSidebar_);
 
-    // Tab 0: Thumbnail Overview Grid (enlarged preview centered cleanly with zero dead right gap)
-    pdfThumbList_ = new QListWidget(pdfStack_);
+    // Tab 0: Thumbnail Overview Grid + Multi-Select Send-to-Tab bar
+    auto* thumbPage = new QWidget(pdfStack_);
+    auto* thumbLay = new QVBoxLayout(thumbPage);
+    thumbLay->setContentsMargins(0, 0, 0, 0);
+    thumbLay->setSpacing(6);
+
+    pdfThumbList_ = new QListWidget(thumbPage);
     pdfThumbList_->setObjectName("pdfThumbList");
     pdfThumbList_->setViewMode(QListView::IconMode);
     pdfThumbList_->setResizeMode(QListView::Adjust);
     pdfThumbList_->setMovement(QListView::Static);
+    pdfThumbList_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     pdfThumbList_->setWrapping(true);
     pdfThumbList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     pdfThumbList_->setIconSize(QSize(184, 238));
@@ -3607,14 +3984,45 @@ void SlateMainWindow::buildPdfSidebar() {
     pdfThumbList_->setSpacing(2);
     pdfThumbList_->setUniformItemSizes(true);
     pdfThumbList_->setWordWrap(true);
+    pdfThumbList_->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(pdfThumbList_, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (!item || syncingPdfSidebar_) return;
-        canvas->jumpToPage(item->data(Qt::UserRole).toInt());
+        if (QApplication::keyboardModifiers() == Qt::NoModifier) {
+            canvas->jumpToPage(item->data(Qt::UserRole).toInt());
+        }
     });
     connect(pdfThumbList_->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int) {
         queueVisibleThumbnails();
     });
-    pdfStack_->addWidget(pdfThumbList_);
+    thumbSendBtn_ = new QPushButton("Send Page to Tab...", thumbPage);
+    thumbSendBtn_->setObjectName("thumbSendPagesBtn");
+    thumbSendBtn_->setCursor(Qt::PointingHandCursor);
+    thumbSendBtn_->setStyleSheet(QString("QPushButton { background: %1; color: #FFFFFF; border: none; border-radius: 7px; padding: 6px 10px; font-size: 12px; font-weight: 600; }")
+                                     .arg(theme.accent.name()));
+    connect(thumbSendBtn_, &QPushButton::clicked, this, [this]() {
+        promptSendPdfPages(selectedPdfPageItemIndices());
+    });
+    connect(pdfThumbList_, &QListWidget::itemSelectionChanged, this, [this]() {
+        if (!thumbSendBtn_) return;
+        const auto idxs = selectedPdfPageItemIndices();
+        if (idxs.size() > 1) thumbSendBtn_->setText(QString("Send %1 Pages to Tab...").arg(idxs.size()));
+        else thumbSendBtn_->setText("Send Page to Tab...");
+    });
+    connect(pdfThumbList_, &QListWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        auto idxs = selectedPdfPageItemIndices();
+        if (auto* hit = pdfThumbList_->itemAt(pos)) {
+            const int pg = hit->data(Qt::UserRole).toInt();
+            if (!idxs.contains(pg)) {
+                pdfThumbList_->clearSelection();
+                hit->setSelected(true);
+                idxs = {pg};
+            }
+        }
+        if (!idxs.isEmpty()) promptSendPdfPages(idxs);
+    });
+    thumbLay->addWidget(pdfThumbList_, 1);
+    thumbLay->addWidget(thumbSendBtn_);
+    pdfStack_->addWidget(thumbPage);
 
     // Tab 1: Outline / Table of Contents (QPdfBookmarkModel)
     auto* outlinePage = new QWidget(pdfStack_);
@@ -3954,23 +4362,51 @@ void SlateMainWindow::rebuildPdfThumbnails() {
     queueVisibleThumbnails();
 }
 
+std::pair<int, int> SlateMainWindow::visibleThumbRowRange(int total) const {
+    if (total <= 0 || !pdfThumbList_) return {0, -1};
+    int lo = -1;
+    int hi = -1;
+    if (pdfThumbList_->isVisible() && pdfThumbList_->viewport()->width() > 20 && pdfThumbList_->viewport()->height() > 20) {
+        const int vw = pdfThumbList_->viewport()->width();
+        const int vh = pdfThumbList_->viewport()->height();
+        const int xs[] = {vw / 2, std::max(16, vw / 3), std::min(vw - 16, (vw * 2) / 3)};
+        for (int x : xs) {
+            for (int y = 14; y < vh; y += 36) {
+                if (auto* it = pdfThumbList_->itemAt(QPoint(x, y))) {
+                    const int r = pdfThumbList_->row(it);
+                    if (r >= 0) {
+                        lo = (lo < 0) ? r : std::min(lo, r);
+                        hi = std::max(hi, r);
+                    }
+                }
+            }
+        }
+        // Fallback inside visible viewport using scrollbar ratio when probes fall in spacing
+        if (lo < 0) {
+            if (auto* sb = pdfThumbList_->verticalScrollBar()) {
+                if (sb->maximum() > 0) {
+                    const double frac = static_cast<double>(sb->value()) / sb->maximum();
+                    const int center = std::clamp(qRound(frac * (total - 1)), 0, total - 1);
+                    lo = std::max(0, center - 4);
+                    hi = std::min(total - 1, center + 6);
+                }
+            }
+        }
+    }
+    if (lo < 0) {
+        const int cur = std::clamp(canvas->currentPageIdx, 0, total - 1);
+        lo = std::max(0, cur - 3);
+        hi = std::min(total - 1, cur + 8);
+    }
+    return {std::max(0, lo - 4), std::min(total - 1, hi + 10)};
+}
+
 void SlateMainWindow::queueVisibleThumbnails() {
     if (!pdfThumbList_ || !canvas->hasLivePdfDoc() || !pdfSidebarOpen_) return;
     const int total = pdfThumbList_->count();
     if (total <= 0) return;
 
-    int firstRow = std::clamp(canvas->currentPageIdx - 4, 0, total - 1);
-    int lastRow = std::min(total - 1, firstRow + 18);
-    if (pdfThumbList_->isVisible() && pdfThumbList_->viewport()->height() > 20) {
-        if (auto* topIt = pdfThumbList_->itemAt(QPoint(20, 8))) {
-            const int r = pdfThumbList_->row(topIt);
-            if (r >= 0) {
-                firstRow = std::max(0, r - 4);
-                lastRow = std::min(total - 1, r + 16);
-            }
-        }
-    }
-
+    const auto [firstRow, lastRow] = visibleThumbRowRange(total);
     const int keepLo = std::max(0, firstRow - 36);
     const int keepHi = std::min(total - 1, lastRow + 36);
     const QIcon& placeholder = pdfPlaceholderIcon();
@@ -3987,7 +4423,15 @@ void SlateMainWindow::queueVisibleThumbnails() {
     pendingThumbPages_.clear();
     for (int i = firstRow; i <= lastRow && i < pages.size(); ++i) {
         const int srcIdx = pages[i] ? pages[i]->pdfPageIndex : -1;
-        if (srcIdx >= 0 && !pdfThumbCache_.contains(srcIdx) && !pendingThumbPages_.contains(srcIdx)) {
+        if (srcIdx < 0) continue;
+        if (QIcon* cached = pdfThumbCache_.object(srcIdx)) {
+            if (QListWidgetItem* item = pdfThumbList_->item(i)) {
+                if (!item->data(Qt::UserRole + 2).toBool()) {
+                    item->setIcon(*cached);
+                    item->setData(Qt::UserRole + 2, true);
+                }
+            }
+        } else if (!pendingThumbPages_.contains(srcIdx)) {
             pendingThumbPages_.append(srcIdx);
         }
     }
@@ -4004,7 +4448,7 @@ void SlateMainWindow::processNextThumbnailBatch() {
     QPdfDocument* doc = canvas->pdfDocument();
     if (!doc) { pdfThumbTimer_.stop(); return; }
     int rendered = 0;
-    while (!pendingThumbPages_.isEmpty() && rendered < 3) {
+    while (!pendingThumbPages_.isEmpty() && rendered < 4) {
         const int srcIdx = pendingThumbPages_.takeFirst();
         if (srcIdx < 0 || srcIdx >= doc->pageCount() || pdfThumbCache_.contains(srcIdx)) continue;
         const QSizeF pt = doc->pagePointSize(srcIdx);
@@ -4024,15 +4468,9 @@ void SlateMainWindow::processNextThumbnailBatch() {
         ++rendered;
     }
     const int total = pdfThumbList_->count();
-    int centerRow = std::clamp(canvas->currentPageIdx, 0, std::max(0, total - 1));
-    if (pdfThumbList_->isVisible() && pdfThumbList_->viewport()->height() > 20) {
-        if (auto* topIt = pdfThumbList_->itemAt(QPoint(20, 8))) {
-            const int r = pdfThumbList_->row(topIt);
-            if (r >= 0) centerRow = r;
-        }
-    }
-    const int visLo = std::max(0, centerRow - 40);
-    const int visHi = std::min(total - 1, centerRow + 52);
+    const auto [visStart, visEnd] = visibleThumbRowRange(total);
+    const int visLo = std::max(0, visStart - 24);
+    const int visHi = std::min(total - 1, visEnd + 32);
     const auto pages = canvas->pdfPageItems();
     for (int i = visLo; i <= visHi && i < pages.size(); ++i) {
         const int srcIdx = pages[i] ? pages[i]->pdfPageIndex : -1;
@@ -4148,6 +4586,667 @@ void SlateMainWindow::runAutoSaveTick() {
     } else {
         saveSlateFile(recoveryFilePath(), canvas->snapshotState(), nullptr);
     }
+}
+
+QString SlateMainWindow::deriveTabTitle(const SlateTabDoc& tab, int index) const {
+    if (!tab.filePath.isEmpty()) {
+        return QFileInfo(tab.filePath).fileName();
+    }
+    const QString& pdfPath = (index == activeTabIdx_ && canvas) ? canvas->sourcePdfPath : tab.state.sourcePdfPath;
+    if (!pdfPath.isEmpty()) {
+        return QFileInfo(pdfPath).fileName();
+    }
+    return QString("Board %1").arg(index + 1);
+}
+
+void SlateMainWindow::saveActiveTabSnapshot() {
+    if (activeTabIdx_ < 0 || activeTabIdx_ >= tabs_.size() || !canvas) return;
+    SlateTabDoc& tab = tabs_[activeTabIdx_];
+    tab.state = canvas->snapshotState(false);
+    tab.history = canvas->snapshotUndoRedo();
+    tab.filePath = currentFilePath_;
+    tab.dirty = isDirty_;
+    tab.currentPageIdx = canvas->currentPageIdx;
+    tab.title = deriveTabTitle(tab, activeTabIdx_);
+}
+
+void SlateMainWindow::loadTabIntoCanvas(int idx) {
+    if (idx < 0 || idx >= tabs_.size() || !canvas) return;
+    if (pdfThumbList_) pdfThumbList_->clear();
+    pdfThumbCache_.clear();
+    pendingThumbPages_.clear();
+    canvas->cancelAsyncTask();
+    restoringTab_ = true;
+    canvas->resetForNewBoard();
+
+    const SlateTabDoc& tab = tabs_[idx];
+    currentFilePath_ = tab.filePath;
+    isDirty_ = tab.dirty;
+    if (tab.state.items.isEmpty() && tab.state.sourcePdfPath.isEmpty() &&
+        tab.state.pdfBytes.isEmpty() && tab.filePath.isEmpty() &&
+        tab.history.undoStack.isEmpty()) {
+        applyDocDefaultsToCanvas();
+        canvas->restoreTabState(tab.state, 0, tab.history);
+        if (tab.state.items.isEmpty() && tab.state.camX == 0.0 && tab.state.camY == 0.0) {
+            canvas->resetView();
+        }
+    } else {
+        canvas->restoreTabState(tab.state, tab.currentPageIdx, tab.history);
+    }
+    restoringTab_ = false;
+    isDirty_ = tab.dirty;
+    // Synchronize dirty/title without clobbering active tab state via markDirty
+    const QString name = currentFilePath_.isEmpty() ? QStringLiteral("Slate")
+                                                    : QStringLiteral("Slate — %1").arg(QFileInfo(currentFilePath_).fileName());
+    const QString fullTitle = isDirty_ ? (name + QStringLiteral(" •")) : name;
+    setWindowTitle(fullTitle);
+    if (titleCaptionLbl_) titleCaptionLbl_->setText(fullTitle);
+    syncPdfSidebarVisibility();
+    syncScrollBar();
+    rebuildDocTabBar();
+    relayout();
+    canvas->setFocus();
+}
+
+void SlateMainWindow::buildTitleBar(QWidget* shellParent) {
+    titleBar_ = new SlateTitleBar(theme, shellParent);
+    titleBar_->setObjectName("customTitleBar");
+    auto* lay = new QHBoxLayout(titleBar_);
+    lay->setContentsMargins(12, 0, 0, 0);
+    lay->setSpacing(6);
+
+    titleIconLbl_ = new QLabel(titleBar_);
+    titleIconLbl_->setPixmap(QIcon(":/icons/slate-whiteboard.svg").pixmap(18, 18));
+    titleIconLbl_->setFixedSize(20, 20);
+    lay->addWidget(titleIconLbl_);
+
+    titleCaptionLbl_ = new QLabel("Slate", titleBar_);
+    titleCaptionLbl_->setObjectName("titleCaptionLbl");
+    lay->addWidget(titleCaptionLbl_);
+
+    titleNewTabBtn_ = new QToolButton(titleBar_);
+    titleNewTabBtn_->setObjectName("titleNewTabBtn");
+    titleNewTabBtn_->setFixedSize(24, 24);
+    titleNewTabBtn_->setCursor(Qt::PointingHandCursor);
+    titleNewTabBtn_->setToolTip("New Tab (Ctrl+T)");
+    connect(titleNewTabBtn_, &QToolButton::clicked, this, [this]() { addNewTab(true); });
+    lay->addWidget(titleNewTabBtn_);
+
+    docTabBar_ = new QWidget(titleBar_);
+    docTabBar_->setObjectName("docTabBar");
+    docTabBar_->hide();
+    lay->addWidget(docTabBar_);
+
+    lay->addStretch(1);
+
+    titleMinBtn_ = new QToolButton(titleBar_);
+    titleMinBtn_->setObjectName("titleMinBtn");
+    titleMinBtn_->setFixedSize(42, 36);
+    titleMinBtn_->setCursor(Qt::PointingHandCursor);
+    titleMinBtn_->setToolTip("Minimize");
+    connect(titleMinBtn_, &QToolButton::clicked, this, &QWidget::showMinimized);
+
+    titleMaxBtn_ = new QToolButton(titleBar_);
+    titleMaxBtn_->setObjectName("titleMaxBtn");
+    titleMaxBtn_->setFixedSize(42, 36);
+    titleMaxBtn_->setCursor(Qt::PointingHandCursor);
+    connect(titleMaxBtn_, &QToolButton::clicked, this, [this]() {
+        if (isFullScreen()) toggleFullscreen();
+        else if (isMaximized()) showNormal();
+        else showMaximized();
+    });
+
+    titleCloseBtn_ = new QToolButton(titleBar_);
+    titleCloseBtn_->setObjectName("titleCloseBtn");
+    titleCloseBtn_->setFixedSize(44, 36);
+    titleCloseBtn_->setCursor(Qt::PointingHandCursor);
+    titleCloseBtn_->setToolTip("Close");
+    connect(titleCloseBtn_, &QToolButton::clicked, this, &QWidget::close);
+
+    lay->addWidget(titleMinBtn_);
+    lay->addWidget(titleMaxBtn_);
+    lay->addWidget(titleCloseBtn_);
+}
+
+void SlateMainWindow::syncTitleBarControls() {
+    if (!titleBar_) return;
+    const QString fg = theme.text.name();
+    const QString muted = theme.textMuted.name();
+    const QString hov = theme.hoverBg.name(QColor::HexArgb);
+    if (titleCaptionLbl_) {
+        titleCaptionLbl_->setStyleSheet(QString("color: %1; font-size: 12px; font-weight: 600; background: transparent; padding: 0 4px;").arg(muted));
+    }
+    if (titleNewTabBtn_) {
+        titleNewTabBtn_->setIcon(makeIcon("plus", theme.textMuted, 14));
+        titleNewTabBtn_->setStyleSheet(QString("QToolButton { background: transparent; border: none; border-radius: 6px; padding: 2px; }"
+                                               "QToolButton:hover { background: %1; }").arg(hov));
+    }
+    const QString ctrlCss = QString(
+        "QToolButton { background: transparent; border: none; border-radius: 0px; padding: 0px; }"
+        "QToolButton:hover { background: %1; }"
+    ).arg(hov);
+    if (titleMinBtn_) {
+        titleMinBtn_->setIconSize(QSize(14, 14));
+        titleMinBtn_->setIcon(makeTitleCtrlIcon("min", theme.text));
+        titleMinBtn_->setStyleSheet(ctrlCss);
+    }
+    if (titleMaxBtn_) {
+        const bool isMax = isMaximized();
+        titleMaxBtn_->setIconSize(QSize(14, 14));
+        titleMaxBtn_->setIcon(makeTitleCtrlIcon(isMax ? "restore" : "max", theme.text));
+        titleMaxBtn_->setToolTip(isMax ? "Restore Down" : "Maximize");
+        titleMaxBtn_->setStyleSheet(ctrlCss);
+    }
+    if (titleCloseBtn_) {
+        titleCloseBtn_->setIconSize(QSize(14, 14));
+        titleCloseBtn_->setIcon(makeTitleCtrlIcon("close", theme.text));
+        titleCloseBtn_->setStyleSheet(
+            "QToolButton { background: transparent; border: none; border-radius: 0px; padding: 0px; }"
+            "QToolButton:hover { background: #E11D48; }"
+        );
+    }
+    if (leftTabSep_) leftTabSep_->setStyleSheet(QString("background: %1;").arg(theme.separator.name(QColor::HexArgb)));
+    if (tabsFsBtn_) {
+        const QString curTitle = (activeTabIdx_ >= 0 && activeTabIdx_ < tabs_.size())
+                                     ? deriveTabTitle(tabs_[activeTabIdx_], activeTabIdx_)
+                                     : QStringLiteral("Tabs");
+        const QString shortT = (curTitle.length() > 14) ? (curTitle.left(11) + "...") : curTitle;
+        tabsFsBtn_->setText(tabs_.size() > 1
+                                ? QString("%1 (%2/%3) ▾").arg(shortT).arg(activeTabIdx_ + 1).arg(tabs_.size())
+                                : QString("Tabs (1) ▾"));
+        tabsFsBtn_->setStyleSheet(QString(
+            "QToolButton { background: %1; color: %2; border: none; border-radius: 7px; padding: 3px 9px; font-size: 12px; font-weight: 600; }"
+            "QToolButton:hover { background: %3; }"
+        ).arg(theme.isDark ? "rgba(255,255,255,16)" : "rgba(15,23,42,12)", fg, hov));
+        const bool showFsTabs = isFullScreen() && !zenMode_;
+        tabsFsBtn_->setVisible(showFsTabs);
+        if (leftTabSep_) leftTabSep_->setVisible(showFsTabs);
+        if (leftPill_) leftPill_->adjustSize();
+    }
+    Q_UNUSED(fg);
+}
+
+void SlateMainWindow::showTabsPopupMenu(QWidget* anchor) {
+    QMenu menu(this);
+    menu.setObjectName("tabsFullscreenMenu");
+    menu.setStyleSheet(QString(
+        "QMenu { background: %1; color: %2; border: 1px solid %3; border-radius: 10px; padding: 6px; }"
+        "QMenu::item { padding: 7px 16px; border-radius: 6px; }"
+        "QMenu::item:selected { background: %4; color: #FFFFFF; }"
+    ).arg(theme.isDark ? "#1E2028" : "#FFFFFF",
+          theme.text.name(),
+          theme.isDark ? "rgba(255,255,255,30)" : "rgba(15,23,42,26)",
+          theme.accent.name()));
+
+    for (int i = 0; i < tabs_.size(); ++i) {
+        const QString title = deriveTabTitle(tabs_[i], i);
+        const bool dirty = (i == activeTabIdx_ ? isDirty_ : tabs_[i].dirty);
+        const QString label = QString("%1%2").arg(title, dirty ? " •" : "");
+        QAction* act = menu.addAction(label, this, [this, i]() { switchToTab(i); });
+        if (i < 9) act->setShortcut(QKeySequence(QString("Ctrl+%1").arg(i + 1)));
+        act->setCheckable(true);
+        act->setChecked(i == activeTabIdx_);
+    }
+    menu.addSeparator();
+    menu.addAction("New Tab", QKeySequence("Ctrl+T"), this, [this]() { addNewTab(true); });
+    if (tabs_.size() > 1) {
+        menu.addAction("Close Active Tab", QKeySequence("Ctrl+W"), this, [this]() { closeTab(activeTabIdx_); });
+    }
+    if (anchor) {
+        menu.exec(anchor->mapToGlobal(QPoint(0, anchor->height() + 6)));
+    } else {
+        menu.exec(QCursor::pos());
+    }
+}
+
+void SlateMainWindow::buildDocTabBar() {
+    // Built inline inside custom Chrome/Helium title bar (buildTitleBar)
+}
+
+void SlateMainWindow::rebuildDocTabBar() {
+    if (!docTabBar_) return;
+    if (docTabBar_->layout()) {
+        clearLayoutRecursive(docTabBar_->layout());
+        delete docTabBar_->layout();
+    }
+    auto* lay = new QHBoxLayout(docTabBar_);
+    lay->setContentsMargins(2, 4, 4, 0);
+    lay->setSpacing(3);
+
+    const QString fg = theme.text.name();
+    const QString muted = theme.textMuted.name();
+    const QString hov = theme.hoverBg.name(QColor::HexArgb);
+    const QString acc = theme.accent.name();
+    const QString actBg = theme.isDark ? "#1E2330" : "#FFFFFF";
+    const QString actBd = theme.isDark ? "rgba(255,255,255,26)" : "rgba(15,23,42,22)";
+    const QString inactBg = theme.isDark ? "rgba(255,255,255,8)" : "rgba(15,23,42,8)";
+
+    for (int i = 0; i < tabs_.size(); ++i) {
+        SlateTabDoc& tab = tabs_[i];
+        tab.title = deriveTabTitle(tab, i);
+        const bool isAct = (i == activeTabIdx_);
+        const bool dirty = (isAct ? isDirty_ : tab.dirty);
+
+        auto* pill = new QWidget(docTabBar_);
+        pill->setObjectName(QString("docTabItem_%1").arg(i));
+        pill->setFixedHeight(32);
+        pill->setStyleSheet(QString(
+            "QWidget#%1 { background: %2; border: 1px solid %3; border-bottom: none;"
+            " border-top-left-radius: 9px; border-top-right-radius: 9px; border-bottom-left-radius: 0px; border-bottom-right-radius: 0px; }"
+        ).arg(pill->objectName(),
+              isAct ? actBg : inactBg,
+              isAct ? actBd : QStringLiteral("transparent")));
+        auto* pl = new QHBoxLayout(pill);
+        pl->setContentsMargins(10, 0, tabs_.size() > 1 ? 5 : 10, 0);
+        pl->setSpacing(5);
+
+        if (isAct) {
+            auto* dot = new QWidget(pill);
+            dot->setFixedSize(6, 6);
+            dot->setStyleSheet(QString("background: %1; border-radius: 3px;").arg(acc));
+            pl->addWidget(dot);
+        }
+
+        QString label = tab.title;
+        if (label.length() > 18) label = label.left(15) + "...";
+        if (dirty) label += " •";
+
+        auto* btn = new QPushButton(label, pill);
+        btn->setObjectName(QString("docTabBtn_%1").arg(i));
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setToolTip(tab.filePath.isEmpty() ? tab.title : tab.filePath);
+        btn->setStyleSheet(QString("QPushButton { background: transparent; border: none; color: %1; font-size: 12px; font-weight: %2; padding: 2px 2px; }"
+                                   "QPushButton:hover { color: %3; }")
+                               .arg(isAct ? fg : muted, isAct ? "600" : "500", fg));
+        connect(btn, &QPushButton::clicked, this, [this, i]() { switchToTab(i); });
+        pl->addWidget(btn);
+
+        if (tabs_.size() > 1) {
+            auto* closeB = new QToolButton(pill);
+            closeB->setObjectName(QString("docTabClose_%1").arg(i));
+            closeB->setText("×");
+            closeB->setFixedSize(18, 18);
+            closeB->setCursor(Qt::PointingHandCursor);
+            closeB->setStyleSheet(QString("QToolButton { background: transparent; border: none; border-radius: 9px; color: %1; font-size: 13px; padding: 0; }"
+                                          "QToolButton:hover { background: %2; color: %3; }")
+                                      .arg(muted, hov, fg));
+            connect(closeB, &QToolButton::clicked, this, [this, i]() { closeTab(i); });
+            pl->addWidget(closeB);
+        }
+        lay->addWidget(pill);
+    }
+
+    auto* addBtn = new QToolButton(docTabBar_);
+    addBtn->setObjectName("docTabAddBtn");
+    addBtn->setIcon(makeIcon("plus", theme.text, 14));
+    addBtn->setFixedSize(26, 26);
+    addBtn->setCursor(Qt::PointingHandCursor);
+    addBtn->setToolTip("New Tab (Ctrl+T)");
+    addBtn->setStyleSheet(QString("QToolButton { background: transparent; border: none; border-radius: 7px; padding: 0; margin-bottom: 3px; }"
+                                  "QToolButton:hover { background: %1; }").arg(hov));
+    connect(addBtn, &QToolButton::clicked, this, [this]() { addNewTab(true); });
+    lay->addWidget(addBtn);
+
+    for (auto* w : docTabBar_->findChildren<QWidget*>()) w->show();
+    docTabBar_->adjustSize();
+    syncTitleBarControls();
+    relayout();
+}
+
+int SlateMainWindow::addNewTab(bool switchTo) {
+    saveActiveTabSnapshot();
+
+    SlateTabDoc fresh;
+    fresh.state.bgPattern = prefs.value("default_pattern", "dots").toString();
+    const QString patColHex = prefs.value("default_pattern_color", "").toString();
+    fresh.state.patternColor = patColHex;
+    fresh.state.gridSpacing = prefs.value("default_grid_spacing", 32).toInt();
+    fresh.state.gridOpacity = prefs.value("default_grid_opacity", 0.22).toDouble();
+    fresh.state.layoutMode = prefs.value("default_layout", "infinite").toString();
+    fresh.state.pageSize = prefs.value("default_page_size", "A4").toString();
+    fresh.state.pageOrientation = prefs.value("default_orientation", "portrait").toString();
+    fresh.state.showPageBorders = prefs.value("show_page_borders", true).toBool();
+    const QString bgKey = theme.isDark ? "default_bg_color_dark" : "default_bg_color_light";
+    fresh.state.bgColor = prefs.value(bgKey, theme.defaultCanvasBg.name()).toString();
+    fresh.title = QString("Board %1").arg(tabs_.size() + 1);
+    tabs_.append(fresh);
+    const int newIdx = static_cast<int>(tabs_.size()) - 1;
+
+    if (switchTo) {
+        activeTabIdx_ = newIdx;
+        loadTabIntoCanvas(newIdx);
+    } else {
+        rebuildDocTabBar();
+    }
+    return newIdx;
+}
+
+bool SlateMainWindow::switchToTab(int idx) {
+    if (idx < 0 || idx >= tabs_.size()) return false;
+    if (idx == activeTabIdx_) return true;
+    saveActiveTabSnapshot();
+    activeTabIdx_ = idx;
+    loadTabIntoCanvas(idx);
+    return true;
+}
+
+bool SlateMainWindow::closeTab(int idx) {
+    if (tabs_.size() <= 1 || idx < 0 || idx >= tabs_.size()) return false;
+    if (idx == activeTabIdx_) {
+        if (!maybeSaveChanges()) return false;
+    } else if (tabs_[idx].dirty && prefs.value("prompt_save_on_close", true).toBool()) {
+        switchToTab(idx);
+        if (!maybeSaveChanges()) return false;
+    }
+    tabs_.removeAt(idx);
+    if (activeTabIdx_ == idx) {
+        activeTabIdx_ = std::min(idx, static_cast<int>(tabs_.size()) - 1);
+        loadTabIntoCanvas(activeTabIdx_);
+    } else {
+        if (activeTabIdx_ > idx) --activeTabIdx_;
+        rebuildDocTabBar();
+    }
+    return true;
+}
+
+void SlateMainWindow::buildSnipBar() {
+    snipBar_ = new FloatingCard(theme, 14.0, this);
+    snipBar_->setObjectName("snipBar");
+    snipBar_->hide();
+}
+
+void SlateMainWindow::rebuildSnipBar() {
+    if (!snipBar_) return;
+    if (snipBar_->layout()) {
+        clearLayoutRecursive(snipBar_->layout());
+        delete snipBar_->layout();
+    }
+    auto* lay = new QHBoxLayout(snipBar_);
+    lay->setContentsMargins(12, 6, 12, 6);
+    lay->setSpacing(6);
+
+    const QString fg = theme.text.name();
+    const QString acc = theme.accent.name();
+    const QString chipBg = theme.isDark ? "rgba(255,255,255,18)" : "rgba(15,23,42,14)";
+    const QString hov = theme.hoverBg.name(QColor::HexArgb);
+
+    auto* iconLbl = new QLabel(snipBar_);
+    iconLbl->setPixmap(makeIcon("scissors", theme.accent, 16).pixmap(16, 16));
+    iconLbl->setFixedSize(18, 18);
+    lay->addWidget(iconLbl);
+
+    auto* lbl = new QLabel("Snip copied", snipBar_);
+    lbl->setStyleSheet("font-size: 12px; font-weight: 700;");
+    lay->addWidget(lbl);
+
+    for (int i = 0; i < tabs_.size(); ++i) {
+        if (i == activeTabIdx_) continue;
+        const QString title = deriveTabTitle(tabs_[i], i);
+        auto* btn = new QPushButton(QString("Send to %1").arg(title), snipBar_);
+        btn->setObjectName(QString("snipSendTab_%1").arg(i));
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setStyleSheet(QString("QPushButton { background: %1; color: %2; border: none; border-radius: 7px; padding: 4px 10px; font-size: 12px; font-weight: 600; }"
+                                   "QPushButton:hover { background: %3; }")
+                               .arg(chipBg, fg, hov));
+        connect(btn, &QPushButton::clicked, this, [this, i]() {
+            sendPngToTab(pendingSnipPng_, pendingSnipWorldSize_, i);
+            snipBar_->hide();
+        });
+        lay->addWidget(btn);
+    }
+
+    auto* newTabBtn = new QPushButton("Send to New Tab", snipBar_);
+    newTabBtn->setObjectName("snipSendNewTabBtn");
+    newTabBtn->setCursor(Qt::PointingHandCursor);
+    newTabBtn->setStyleSheet(QString("QPushButton { background: %1; color: #FFFFFF; border: none; border-radius: 7px; padding: 4px 11px; font-size: 12px; font-weight: 600; }")
+                                 .arg(acc));
+    connect(newTabBtn, &QPushButton::clicked, this, [this]() {
+        sendPngToTab(pendingSnipPng_, pendingSnipWorldSize_, -1);
+        snipBar_->hide();
+    });
+    lay->addWidget(newTabBtn);
+
+    auto* copyHereBtn = new QPushButton("Insert Here", snipBar_);
+    copyHereBtn->setObjectName("snipInsertHereBtn");
+    copyHereBtn->setCursor(Qt::PointingHandCursor);
+    copyHereBtn->setStyleSheet(QString("QPushButton { background: %1; color: %2; border: none; border-radius: 7px; padding: 4px 9px; font-size: 12px; }")
+                                   .arg(chipBg, fg));
+    connect(copyHereBtn, &QPushButton::clicked, this, [this]() {
+        sendPngToTab(pendingSnipPng_, pendingSnipWorldSize_, activeTabIdx_);
+        snipBar_->hide();
+    });
+    lay->addWidget(copyHereBtn);
+
+    auto* closeB = new QToolButton(snipBar_);
+    closeB->setText("×");
+    closeB->setFixedSize(22, 22);
+    connect(closeB, &QToolButton::clicked, this, [this]() {
+        if (snipBar_) snipBar_->hide();
+        relayout();
+    });
+    lay->addWidget(closeB);
+
+    for (auto* w : snipBar_->findChildren<QWidget*>()) w->show();
+    snipBar_->adjustSize();
+}
+
+QVector<int> SlateMainWindow::selectedPdfPageItemIndices() const {
+    QVector<int> out;
+    if (pdfThumbList_) {
+        for (const QListWidgetItem* it : pdfThumbList_->selectedItems()) {
+            if (it) out.append(it->data(Qt::UserRole).toInt());
+        }
+        std::sort(out.begin(), out.end());
+    }
+    if (out.isEmpty() && canvas && canvas->hasPdf()) {
+        out.append(canvas->currentPageIdx);
+    }
+    return out;
+}
+
+void SlateMainWindow::promptSendPdfPages(const QVector<int>& pageIndices) {
+    if (pageIndices.isEmpty()) return;
+    QMenu menu(this);
+    menu.setStyleSheet(QString(
+        "QMenu { background: %1; color: %2; border: 1px solid %3; border-radius: 10px; padding: 6px; }"
+        "QMenu::item { padding: 7px 16px; border-radius: 6px; }"
+        "QMenu::item:selected { background: %4; color: #FFFFFF; }"
+    ).arg(theme.isDark ? "#1E2028" : "#FFFFFF",
+          theme.text.name(),
+          theme.isDark ? "rgba(255,255,255,30)" : "rgba(15,23,42,26)",
+          theme.accent.name()));
+
+    menu.addAction(QString("Send %1 Page(s) to New Scratch Tab").arg(pageIndices.size()), this, [this, pageIndices]() {
+        sendPdfPagesToTab(pageIndices, -1);
+    });
+    bool addedOther = false;
+    for (int i = 0; i < tabs_.size(); ++i) {
+        if (i == activeTabIdx_) continue;
+        if (!addedOther) {
+            menu.addSeparator();
+            addedOther = true;
+        }
+        const QString title = deriveTabTitle(tabs_[i], i);
+        menu.addAction(QString("Send to Tab: %1").arg(title), this, [this, pageIndices, i]() {
+            sendPdfPagesToTab(pageIndices, i);
+        });
+    }
+    menu.exec(QCursor::pos());
+}
+
+bool SlateMainWindow::sendPngToTab(const QByteArray& pngBytes, const QSizeF& worldSize, int targetTabIdx) {
+    if (pngBytes.isEmpty() || !canvas) return false;
+    QImage decoded;
+    if (!decoded.loadFromData(pngBytes, "PNG") || decoded.isNull()) return false;
+
+    int dest = targetTabIdx;
+    if (dest < 0 || dest >= tabs_.size()) {
+        dest = addNewTab(false);
+    }
+
+    double w = worldSize.isValid() && worldSize.width() > 1.0 ? worldSize.width() : static_cast<double>(decoded.width());
+    double h = worldSize.isValid() && worldSize.height() > 1.0 ? worldSize.height() : static_cast<double>(decoded.height());
+    constexpr double kMaxDim = 620.0;
+    if (w > kMaxDim || h > kMaxDim) {
+        const double sc = kMaxDim / std::max(w, h);
+        w *= sc;
+        h *= sc;
+    }
+
+    if (dest == activeTabIdx_) {
+        canvas->insertImageBytes(pngBytes, "Snip");
+        return true;
+    }
+
+    saveActiveTabSnapshot();
+    SlateTabDoc& target = tabs_[dest];
+    auto item = std::make_shared<BoardItem>();
+    item->kind = BoardItem::Kind::Image;
+    item->w = w;
+    item->h = h;
+    item->opacity = 1.0;
+    item->imageBytes = pngBytes;
+
+    // Stack neatly below existing content on target tab without overlap, horizontally centered on x = 0 page axis
+    double placeY = 80.0;
+    if (!target.state.items.isEmpty()) {
+        double maxBottom = -1e18;
+        for (const auto& existing : target.state.items) {
+            if (existing) maxBottom = std::max(maxBottom, existing->tightBounds().bottom());
+        }
+        if (maxBottom > -1e17) placeY = maxBottom + 28.0;
+    }
+    item->x = -w * 0.5;
+    item->y = placeY;
+    item->invalidateGeometry();
+    target.state.items.append(item);
+    if (target.state.layoutMode == "continuous") {
+        const QSizeF pgSz = pageDimensions(target.state.pageSize, target.state.pageOrientation);
+        const double step = pgSz.height() + 40.0;
+        const int needed = std::max(1, static_cast<int>(std::ceil((placeY + h + 40.0) / std::max(100.0, step))));
+        target.state.pageCount = std::max(target.state.pageCount, needed);
+    }
+    target.dirty = true;
+    target.title = deriveTabTitle(target, dest);
+
+    if (prefs.value("switch_tab_on_send", true).toBool()) {
+        switchToTab(dest);
+        canvas->selectedIds = {item->id};
+        canvas->tool = "select";
+        canvas->updateToolCursor();
+        syncToolButtons();
+        if (placeY <= 140.0) {
+            canvas->resetView();
+        } else {
+            canvas->offset = QPointF(canvas->idealViewCenterX(),
+                                     std::min(92.0, canvas->height() * 0.5 - (item->y + item->h * 0.5) * canvas->zoom));
+            canvas->clampPdfOnlyPanOffset();
+            emit canvas->scrollChanged();
+            canvas->update();
+        }
+        emit canvas->selectionChanged(1);
+    } else {
+        rebuildDocTabBar();
+    }
+    return true;
+}
+
+bool SlateMainWindow::sendPdfPagesToTab(const QVector<int>& pageItemIndices, int targetTabIdx) {
+    if (!canvas || !canvas->hasPdf() || pageItemIndices.isEmpty()) return false;
+    const auto allPages = canvas->pdfPageItems();
+
+    struct RenderedPage {
+        QByteArray png;
+        QSizeF worldSz;
+    };
+    QVector<RenderedPage> rendered;
+    for (int idx : pageItemIndices) {
+        if (idx < 0 || idx >= allPages.size() || !allPages[idx]) continue;
+        const QByteArray png = canvas->renderPdfPageItemToPng(idx, 1.75);
+        if (!png.isEmpty()) {
+            rendered.append({png, QSizeF(allPages[idx]->w, allPages[idx]->h)});
+        }
+    }
+    if (rendered.isEmpty()) return false;
+
+    int dest = targetTabIdx;
+    if (dest < 0 || dest >= tabs_.size()) {
+        dest = addNewTab(false);
+    }
+
+    const bool switchOnSend = prefs.value("switch_tab_on_send", true).toBool();
+    if (dest == activeTabIdx_) {
+        for (const auto& rp : rendered) {
+            canvas->insertImageBytes(rp.png, "PDF Page");
+        }
+        return true;
+    }
+
+    saveActiveTabSnapshot();
+    SlateTabDoc& target = tabs_[dest];
+    double placeY = 80.0;
+    if (!target.state.items.isEmpty()) {
+        double maxBottom = -1e18;
+        for (const auto& existing : target.state.items) {
+            if (existing) maxBottom = std::max(maxBottom, existing->tightBounds().bottom());
+        }
+        if (maxBottom > -1e17) placeY = maxBottom + 28.0;
+    }
+
+    QString lastId;
+    double lastY = 80.0;
+    for (const auto& rp : rendered) {
+        auto item = std::make_shared<BoardItem>();
+        item->kind = BoardItem::Kind::Image;
+        double w = rp.worldSz.width();
+        double h = rp.worldSz.height();
+        constexpr double kMaxW = 720.0;
+        if (w > kMaxW) {
+            const double sc = kMaxW / w;
+            w *= sc;
+            h *= sc;
+        }
+        item->x = -w * 0.5;
+        item->y = placeY;
+        item->w = w;
+        item->h = h;
+        item->opacity = 1.0;
+        item->imageBytes = rp.png;
+        item->invalidateGeometry();
+        target.state.items.append(item);
+        lastY = placeY;
+        placeY += h + 28.0;
+        lastId = item->id;
+    }
+    if (target.state.layoutMode == "continuous") {
+        const QSizeF pgSz = pageDimensions(target.state.pageSize, target.state.pageOrientation);
+        const double step = pgSz.height() + 40.0;
+        const int needed = std::max(1, static_cast<int>(std::ceil((placeY + 40.0) / std::max(100.0, step))));
+        target.state.pageCount = std::max(target.state.pageCount, needed);
+    }
+    target.dirty = true;
+    target.title = deriveTabTitle(target, dest);
+
+    if (switchOnSend) {
+        switchToTab(dest);
+        if (!lastId.isEmpty()) canvas->selectedIds = {lastId};
+        canvas->tool = "select";
+        canvas->updateToolCursor();
+        syncToolButtons();
+        if (lastY <= 140.0) {
+            canvas->resetView();
+        } else {
+            canvas->offset = QPointF(canvas->idealViewCenterX(),
+                                     std::min(92.0, 92.0 - lastY * canvas->zoom));
+            canvas->clampPdfOnlyPanOffset();
+            emit canvas->scrollChanged();
+            canvas->update();
+        }
+        emit canvas->selectionChanged(lastId.isEmpty() ? 0 : 1);
+    } else {
+        rebuildDocTabBar();
+    }
+    return true;
 }
 
 }  // namespace slate

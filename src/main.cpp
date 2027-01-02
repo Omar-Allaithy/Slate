@@ -4,11 +4,25 @@
 #include <QFileInfo>
 #include <QIcon>
 #include <QTimer>
+#include <cstdio>
 #ifdef __GLIBC__
 #include <malloc.h>
 #endif
 
 int main(int argc, char* argv[]) {
+    for (int i = 1; i < argc; ++i) {
+        const QString a = QString::fromLocal8Bit(argv[i]);
+        if (a == "--version" || a == "-v") {
+            std::printf("Slate %s\n", SLATE_VERSION);
+            return 0;
+        }
+        if (a == "--help" || a == "-h") {
+            std::printf("Slate %s - Native C++20/Qt6 infinite whiteboard and PDF annotator\n"
+                        "Usage: slate [file.slate|file.pdf]\n",
+                        SLATE_VERSION);
+            return 0;
+        }
+    }
 #ifdef __GLIBC__
     mallopt(M_ARENA_MAX, 2);
     mallopt(M_TRIM_THRESHOLD, 128 * 1024);

@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt6 & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ pkg-config zlib1g-dev \
+            qt6-base-dev qt6-svg-dev qt6-pdf-dev libgl1-mesa-dev \
+            qpdf xvfb desktop-file-utils appstream
+
+      - name: Validate desktop & AppStream metadata
+        run: |
+          desktop-file-validate packaging/slate-whiteboard.desktop
+          appstreamcli validate --no-net packaging/io.github.omar_allaithy.slate.metainfo.xml
+
+      - name: Configure & build
+        run: |
+          cmake -B build -S . -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+
+      - name: Run CTest unit & stress suite
+        run: |
+          QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure -V
