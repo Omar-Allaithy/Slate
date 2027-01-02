@@ -1,4 +1,5 @@
 #include "canvas.h"
+#include "color_picker.h"
 #include "models.h"
 #include "settings_dialog.h"
 #include "tablet_detector.h"
@@ -9,13 +10,19 @@
 #include <QBuffer>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFrame>
 #include <QJsonDocument>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
+#include <QNativeGestureEvent>
 #include <QPainter>
+#include <QPdfBookmarkModel>
 #include <QPdfDocument>
+#include <QPdfSearchModel>
 #include <QPdfWriter>
 #include <QProcess>
 #include <QPushButton>
@@ -29,6 +36,7 @@
 #include <QTest>
 #include <QTextEdit>
 #include <QToolButton>
+#include <QTreeView>
 #include <QXmlStreamReader>
 #include <cmath>
 
@@ -1684,13 +1692,13 @@ private slots:
             QVERIFY(navList != nullptr);
             bool foundDefaultsTab = false;
             for (int i = 0; i < navList->count(); ++i) {
-                if (navList->item(i)->text() == "Defaults") foundDefaultsTab = true;
+                if (navList->item(i)->text().contains("Defaults")) foundDefaultsTab = true;
                 QVERIFY(navList->item(i)->text() != "Document");
             }
             QVERIFY(foundDefaultsTab);
             bool foundAppDefaultsHdr = false;
             for (auto* lbl : dlg.findChildren<QLabel*>()) {
-                if (lbl->text() == "App Defaults") foundAppDefaultsHdr = true;
+                if (lbl->text() == "Canvas & Defaults" || lbl->text() == "App Defaults") foundAppDefaultsHdr = true;
             }
             QVERIFY(foundAppDefaultsHdr);
             QVERIFY(dlg.findChild<QPushButton*>("defaultBgDark_custom") != nullptr);
@@ -1774,7 +1782,7 @@ private slots:
 
         // 13. Every UI icon loads cleanly from embedded Lucide SVGs with non-empty alpha pixels
         const QStringList allIcons = {
-            "select", "pan", "pen", "highlighter", "laser", "eraser",
+            "select", "pan", "pen", "highlighter", "laser", "eraser", "spacer",
             "rect", "ellipse", "diamond", "triangle", "line", "arrow", "coord2d", "coord3d",
             "note", "text", "image", "undo", "redo", "menu", "grid",
             "sun", "moon", "zen", "fullscreen", "plus", "minus",
@@ -1790,6 +1798,1259 @@ private slots:
             }
             QVERIFY2(hasInk, qPrintable("Icon rendered empty: " + iconName));
         }
+
+        // 14. Unified Pen dropdown contains only Pen & Highlighter, and Tilt + Pressure settings work
+        win.selectTool("pen", false);
+        win.selectTool("pen", true); // open drawer
+        QCoreApplication::processEvents();
+        QVERIFY(win.findChild<QToolButton*>("penPick_pen") != nullptr);
+        QVERIFY(win.findChild<QToolButton*>("penPick_highlighter") != nullptr);
+        QVERIFY(win.findChild<QToolButton*>("penPick_fountain") == nullptr);
+        QVERIFY(win.findChild<QToolButton*>("penPick_ballpoint") == nullptr);
+        QVERIFY(win.findChild<QToolButton*>("penPick_pencil") == nullptr);
+
+        win.canvas->strokeColor = "#112233";
+        win.canvas->highlighterColor = "#FDE047";
+        win.findChild<QToolButton*>("penPick_highlighter")->click();
+        QCoreApplication::processEvents();
+        QCOMPARE(win.canvas->penKind, QString("highlighter"));
+        QCOMPARE(win.canvas->highlighterColor, QString("#FDE047"));
+
+        // Pressing P restores pen
+        win.selectTool("pen", false);
+        QCOMPARE(win.canvas->penKind, QString("pen"));
+        QCOMPARE(win.canvas->strokeColor, QString("#112233"));
+
+        // Verify tilt sensitivity checkbox in Settings
+        {
+            SlateSettingsDialog dlg(win.prefs, win.theme, TabletDeviceInfo{}, &win);
+            auto* prCb = dlg.findChild<QCheckBox*>("pressureSensitivityCheck");
+            auto* tiltCb = dlg.findChild<QCheckBox*>("tiltSensitivityCheck");
+            QVERIFY(prCb != nullptr && tiltCb != nullptr);
+            prCb->setChecked(false);
+            tiltCb->setChecked(false);
+            for (auto* b : dlg.findChildren<QPushButton*>()) {
+                if (b->text() == "Apply") { b->click(); break; }
+            }
+            QCOMPARE(dlg.resultPrefs().value("pressure_sensitivity").toBool(), false);
+            QCOMPARE(dlg.resultPrefs().value("tilt_sensitivity").toBool(), false);
+        }
+
+        // Verify StrokePoint::tilt JSON round-trip and QTabletEvent tilt capture (45° / 60° = 0.75)
+        {
+            auto st = std::make_shared<BoardItem>();
+            st->kind = BoardItem::Kind::Stroke;
+            st->points = {{10, 10, 0.5, 0.75}, {50, 50, 0.8, 0.25}};
+            const auto rt = BoardItem::fromJson(st->toJson());
+            QVERIFY(std::abs(rt->points[0].tilt - 0.75) < 1e-6);
+            QVERIFY(std::abs(rt->points[1].tilt - 0.25) < 1e-6);
+
+            SlateCanvas tc(darkTheme());
+            tc.resize(400, 300);
+            tc.tool = "pen";
+            tc.penKind = "pen";
+            tc.shapeSnap = false;
+            QPointingDevice stylus("Stylus", 1, QInputDevice::DeviceType::Stylus,
+                                   QPointingDevice::PointerType::Pen,
+                                   QInputDevice::Capability::Position | QInputDevice::Capability::Pressure | QInputDevice::Capability::XTilt | QInputDevice::Capability::YTilt,
+                                   1, 3);
+            QTabletEvent evPress(QEvent::TabletPress, &stylus, QPointF(40, 40), QPointF(40, 40),
+                                 0.6, 45.0, 0.0, 0.0, 0.0, 0.0, Qt::NoModifier,
+                                 Qt::LeftButton, Qt::LeftButton);
+            QTabletEvent evMove(QEvent::TabletMove, &stylus, QPointF(120, 80), QPointF(120, 80),
+                                0.8, 36.0, 48.0, 0.0, 0.0, 0.0, Qt::NoModifier,
+                                Qt::LeftButton, Qt::LeftButton);
+            QTabletEvent evRel(QEvent::TabletRelease, &stylus, QPointF(120, 80), QPointF(120, 80),
+                               0.0, 0.0, 0.0, 0.0, 0.0, 0.0, Qt::NoModifier,
+                               Qt::NoButton, Qt::LeftButton);
+            QCoreApplication::sendEvent(&tc, &evPress);
+            QCoreApplication::sendEvent(&tc, &evMove);
+            QCoreApplication::sendEvent(&tc, &evRel);
+            QCOMPARE(tc.items.size(), 1);
+            QVERIFY(tc.items[0]->points.size() >= 2);
+            QVERIFY(std::abs(tc.items[0]->points[0].tilt - 0.75) < 1e-3);
+            QVERIFY(std::abs(tc.items[0]->points[1].tilt - 1.0) < 1e-3);
+
+            // Verify tilted stroke visibly renders significantly more ink pixels than non-tilted
+            tc.bgColor = QColor("#000000");
+            tc.bgPattern = "plain";
+            tc.items[0]->color = "#FFFFFF";
+            tc.items[0]->width = 6.0;
+            tc.pressureSensitivity = false;
+            auto countLit = [&](bool tiltOn) {
+                tc.tiltSensitivity = tiltOn;
+                QImage img(400, 300, QImage::Format_ARGB32);
+                img.fill(Qt::black);
+                tc.render(&img);
+                int lit = 0;
+                for (int y = 0; y < img.height(); ++y)
+                    for (int x = 0; x < img.width(); ++x)
+                        if (qRed(img.pixel(x, y)) > 128) ++lit;
+                return lit;
+            };
+            const int litNoTilt = countLit(false);
+            const int litTilt = countLit(true);
+            QVERIFY2(litTilt > litNoTilt * 2, qPrintable(QString("Expected tilt stroke >2x pixels: %1 vs %2").arg(litTilt).arg(litNoTilt)));
+        }
+        win.selectTool("pen", true); // close drawer
+    }
+
+    void testPdfSidebarSearchLinksAutoSaveAndLayering() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // 1. Construct valid 2-page PDF with Helvetica text ("AlphaNeedle" p1, "BetaTarget" p2),
+        //    /Outlines bookmark pointing to Page 2, and a clickable /Link annotation on Page 1 -> Page 2.
+        const QString pdfPath = dir.filePath("interactive_doc.pdf");
+        {
+            const QByteArray s1 = "BT /F1 18 Tf 72 700 Td (AlphaNeedle page one link to p2) Tj ET\n";
+            const QByteArray s2 = "BT /F1 18 Tf 72 700 Td (BetaTarget page two destination) Tj ET\n";
+            QList<QByteArray> objs;
+            objs << "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>\nendobj\n";
+            objs << "2 0 obj\n<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>\nendobj\n";
+            objs << "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> /Annots [10 0 R] >>\nendobj\n";
+            objs << "4 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>\nendobj\n";
+            objs << QString("5 0 obj\n<< /Length %1 >>\nstream\n%2endstream\nendobj\n").arg(s1.size()).arg(QString::fromLatin1(s1)).toLatin1();
+            objs << QString("6 0 obj\n<< /Length %1 >>\nstream\n%2endstream\nendobj\n").arg(s2.size()).arg(QString::fromLatin1(s2)).toLatin1();
+            objs << "7 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n";
+            objs << "8 0 obj\n<< /Type /Outlines /First 9 0 R /Last 9 0 R /Count 1 >>\nendobj\n";
+            objs << "9 0 obj\n<< /Title (Jump To Page 2) /Parent 8 0 R /Dest [4 0 R /XYZ 0 792 0] >>\nendobj\n";
+            objs << "10 0 obj\n<< /Type /Annot /Subtype /Link /Rect [50 650 550 750] /Border [0 0 0] /Dest [4 0 R /XYZ 0 792 0] >>\nendobj\n";
+
+            QByteArray pdf = "%PDF-1.4\n";
+            QList<int> offsets;
+            for (const QByteArray& ob : objs) {
+                offsets << pdf.size();
+                pdf += ob;
+            }
+            const int xrefPos = pdf.size();
+            pdf += QString("xref\n0 %1\n0000000000 65535 f \n").arg(objs.size() + 1).toLatin1();
+            for (int off : offsets) {
+                pdf += QString("%1 00000 n \n").arg(off, 10, 10, QChar('0')).toLatin1();
+            }
+            pdf += QString("trailer\n<< /Size %1 /Root 1 0 R >>\nstartxref\n%2\n%%EOF\n").arg(objs.size() + 1).arg(xrefPos).toLatin1();
+            QFile pf(pdfPath);
+            QVERIFY(pf.open(QIODevice::WriteOnly));
+            pf.write(pdf);
+            pf.close();
+        }
+
+        SlateMainWindow win;
+        win.resize(1200, 800);
+        win.show();
+        QCoreApplication::processEvents();
+        QVERIFY(win.canvas->importPdfNative(pdfPath));
+        QCOMPARE(win.canvas->pdfPageItems().size(), 2);
+        QCOMPARE(win.canvas->currentPageIdx, 0);
+
+        auto* pdfBtn = win.findChild<QToolButton*>("pdfSidebarToggleBtn");
+        QVERIFY(pdfBtn != nullptr);
+        QVERIFY(pdfBtn->isVisibleTo(&win));
+
+        // 2. Thumbnails tab -> renders 2 items, clicking 2nd item jumps to Page 2
+        win.togglePdfSidebar(0);
+        QVERIFY(win.isPdfSidebarVisible());
+        auto* thumbList = win.findChild<QListWidget*>("pdfThumbList");
+        QVERIFY(thumbList != nullptr);
+        QCOMPARE(thumbList->count(), 2);
+        QTest::qWait(40);
+        emit thumbList->itemClicked(thumbList->item(1));
+        QCOMPARE(win.canvas->currentPageIdx, 1);
+
+        // Reset back to page 1
+        win.canvas->jumpToPage(0);
+        QCOMPARE(win.canvas->currentPageIdx, 0);
+
+        // 3. Outline tab -> QPdfBookmarkModel has "Jump To Page 2", clicking jumps to Page 2
+        win.togglePdfSidebar(1);
+        auto* tree = win.findChild<QTreeView*>("pdfOutlineTree");
+        QVERIFY(tree != nullptr);
+        QVERIFY(tree->model() != nullptr);
+        QVERIFY(tree->model()->rowCount() >= 1);
+        const QModelIndex bmIdx = tree->model()->index(0, 0);
+        QVERIFY(bmIdx.isValid());
+        emit tree->clicked(bmIdx);
+        QCOMPARE(win.canvas->currentPageIdx, 1);
+
+        // 4. Search tab -> QPdfSearchModel finds "BetaTarget" on page 2 and highlights + jumps
+        win.canvas->jumpToPage(0);
+        win.togglePdfSidebar(2);
+        auto* searchEdit = win.findChild<QLineEdit*>("pdfSearchInput");
+        auto* searchList = win.findChild<QListWidget*>("pdfSearchList");
+        auto* nextMatchBtn = win.findChild<QToolButton*>("pdfSearchNextBtn");
+        QVERIFY(searchEdit != nullptr && searchList != nullptr && nextMatchBtn != nullptr);
+        searchEdit->setText("BetaTarget");
+        QTRY_VERIFY_WITH_TIMEOUT(searchList->count() >= 1, 3000);
+        nextMatchBtn->click();
+        QCOMPARE(win.canvas->currentPageIdx, 1);
+
+        // 5. Clicking internal PDF hyperlink at page 1 rect [50, 650, 550, 750] (top-left Y ~ 42..142 pt)
+        win.canvas->jumpToPage(0);
+        QCOMPARE(win.canvas->currentPageIdx, 0);
+        const auto pg0 = win.canvas->pdfPageItems()[0];
+        const QPointF linkWorld(pg0->x + pg0->w * 0.5, pg0->y + pg0->h * 0.12);
+        QVERIFY(win.canvas->followPdfLinkAtWorldPos(linkWorld));
+        QCOMPARE(win.canvas->currentPageIdx, 1);
+
+        // Blank page insert & page reorder update thumbnail count and order; removePdf closes sidebar & hides toggle
+        win.canvas->insertBlankPdfPageAfter(0);
+        QCoreApplication::processEvents();
+        QCOMPARE(thumbList->count(), 3);
+        QCOMPARE(thumbList->item(1)->data(Qt::UserRole + 1).toInt(), -1);
+        QVERIFY(win.canvas->movePdfPage(1, 1));
+        QCoreApplication::processEvents();
+        QCOMPARE(thumbList->item(2)->data(Qt::UserRole + 1).toInt(), -1);
+        win.canvas->removePdf();
+        QCoreApplication::processEvents();
+        QVERIFY(!win.isPdfSidebarVisible());
+        QVERIFY(!pdfBtn->isVisibleTo(&win));
+
+        // 6. Highlighter-behind-ink layering check (yellow highlighter drawn AFTER black ink keeps ink dark!)
+        {
+            SlateCanvas lc(lightTheme());
+            lc.resize(300, 200);
+            lc.bgColor = Qt::white;
+            lc.bgPattern = "plain";
+            lc.offset = QPointF(0, 0);
+            lc.zoom = 1.0;
+
+            auto ink = std::make_shared<BoardItem>();
+            ink->kind = BoardItem::Kind::Stroke;
+            ink->penType = "pen";
+            ink->color = "#000000";
+            ink->width = 14.0;
+            ink->points = {{40, 100, 0.7}, {200, 100, 0.7}};
+            lc.items.append(ink);
+
+            auto hl = std::make_shared<BoardItem>();
+            hl->kind = BoardItem::Kind::Stroke;
+            hl->penType = "highlighter";
+            hl->color = "#FDE047";
+            hl->width = 40.0;
+            hl->opacity = 0.5;
+            hl->points = {{120, 40, 0.7}, {120, 160, 0.7}};
+            lc.items.append(hl);
+
+            QImage img(300, 200, QImage::Format_ARGB32);
+            img.fill(Qt::white);
+            lc.render(&img);
+            const QColor cross = img.pixelColor(120, 100);
+            QVERIFY2(cross.red() < 35 && cross.green() < 35 && cross.blue() < 35,
+                     qPrintable(QString("Expected black ink on top of yellow highlighter, got rgb(%1,%2,%3)")
+                                    .arg(cross.red()).arg(cross.green()).arg(cross.blue())));
+        }
+
+        // 7. Auto-Save writes recovery.slate when unsaved & auto-saves saved .slate in place + Recent list
+        {
+            SlateMainWindow wSave;
+            auto st = std::make_shared<BoardItem>();
+            st->kind = BoardItem::Kind::Stroke;
+            st->points = {{10, 10, 0.7}, {50, 50, 0.7}};
+            wSave.canvas->items.append(st);
+            emit wSave.canvas->boardModified();
+
+            const QString recFile = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/recovery.slate";
+            QFile::remove(recFile);
+            wSave.runAutoSaveTick();
+            QVERIFY(QFileInfo::exists(recFile));
+
+            const QString boardFile = dir.filePath("autosaved_board.slate");
+            QVERIFY(saveSlateFile(boardFile, wSave.canvas->snapshotState(), nullptr));
+            wSave.openFile(boardFile);
+            QVERIFY(!QFileInfo::exists(recFile));
+            QVERIFY(wSave.prefs.value("recent_files").toStringList().contains(QFileInfo(boardFile).absoluteFilePath()));
+
+            // Modify loaded board -> runAutoSaveTick writes directly to boardFile & clears dirty marker
+            auto st2 = std::make_shared<BoardItem>();
+            st2->kind = BoardItem::Kind::Stroke;
+            st2->points = {{20, 20, 0.7}, {80, 80, 0.7}};
+            wSave.canvas->items.append(st2);
+            emit wSave.canvas->boardModified();
+            wSave.runAutoSaveTick();
+            BoardState reloaded;
+            QVERIFY(loadSlateFile(boardFile, reloaded));
+            QCOMPARE(reloaded.items.size(), 2);
+
+            SlateSettingsDialog dlg(wSave.prefs, wSave.theme, TabletDeviceInfo{}, &wSave);
+            auto* autoCb = dlg.findChild<QCheckBox*>("autoSaveCheck");
+            QVERIFY(autoCb != nullptr);
+            autoCb->setChecked(false);
+            for (auto* b : dlg.findChildren<QPushButton*>()) {
+                if (b->text() == "Apply") { b->click(); break; }
+            }
+            QCOMPARE(dlg.resultPrefs().value("auto_save").toBool(), false);
+        }
+
+        // 8. Memory optimization: CoW locked PDF snapshots, lazy outline/search models & offscreen thumb pruning
+        {
+            SlateMainWindow wMem;
+            wMem.resize(1100, 760);
+            wMem.show();
+            QCoreApplication::processEvents();
+            QVERIFY(wMem.canvas->importPdfNative(pdfPath));
+
+            // Outline & Search models stay null until their tabs or queries are used
+            QCOMPARE(wMem.findChild<QPdfBookmarkModel*>(), nullptr);
+            QCOMPARE(wMem.findChild<QPdfSearchModel*>(), nullptr);
+
+            const auto origPages = wMem.canvas->pdfPageItems();
+            QCOMPARE(origPages.size(), 2);
+            const double origY0 = origPages[0]->y;
+            const double origY1 = origPages[1]->y;
+
+            // Regular stroke undo shares immutable locked PDF page items via CoW
+            auto st = std::make_shared<BoardItem>();
+            st->kind = BoardItem::Kind::Stroke;
+            st->points = {{0, 10, 0.7}, {40, 20, 0.7}};
+            wMem.canvas->items.append(st);
+            wMem.canvas->pushUndo();
+            QVERIFY(wMem.canvas->pdfPageItems()[0].use_count() >= 2);
+
+            // Mutating PDF pages detaches locked items so undo restores exact original coordinates
+            wMem.canvas->insertBlankPdfPageAfter(0);
+            QCOMPARE(wMem.canvas->pdfPageItems().size(), 3);
+            QVERIFY(wMem.canvas->pdfPageItems()[2]->y > origY1);
+            wMem.canvas->undo();
+            const auto restoredPages = wMem.canvas->pdfPageItems();
+            QCOMPARE(restoredPages.size(), 2);
+            QCOMPARE(restoredPages[0]->y, origY0);
+            QCOMPARE(restoredPages[1]->y, origY1);
+
+            // Opening Outline & Search creates models lazily; clearing search destroys QPdfSearchModel
+            wMem.togglePdfSidebar(1);
+            QVERIFY(wMem.findChild<QPdfBookmarkModel*>() != nullptr);
+            auto* searchTabBtn = wMem.findChild<QToolButton*>("pdftab_search");
+            auto* pagesTabBtn = wMem.findChild<QToolButton*>("pdftab_pages");
+            auto* searchEdit = wMem.findChild<QLineEdit*>("pdfSearchInput");
+            auto* searchList = wMem.findChild<QListWidget*>("pdfSearchList");
+            auto* thumbList = wMem.findChild<QListWidget*>("pdfThumbList");
+            QVERIFY(searchTabBtn && pagesTabBtn && searchEdit && searchList && thumbList);
+
+            searchTabBtn->click();
+            QVERIFY(wMem.findChild<QPdfSearchModel*>() != nullptr);
+            searchEdit->setText("BetaTarget");
+            QTRY_VERIFY_WITH_TIMEOUT(searchList->count() >= 1, 3000);
+            searchEdit->clear();
+            QCOMPARE(wMem.findChild<QPdfSearchModel*>(), nullptr);
+
+            // Offscreen thumbnail pruning drops icon payload far outside viewport (>= 36 rows away)
+            const QString manyPath = dir.filePath("many_pages.pdf");
+            {
+                constexpr int kPages = 90;
+                QList<QByteArray> objs;
+                objs << "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+                QByteArray kids = "[";
+                for (int i = 0; i < kPages; ++i) {
+                    kids += QByteArray::number(3 + i) + " 0 R ";
+                }
+                kids += "]";
+                objs << QByteArray("2 0 obj\n<< /Type /Pages /Kids ") + kids + " /Count " + QByteArray::number(kPages) + " >>\nendobj\n";
+                for (int i = 0; i < kPages; ++i) {
+                    objs << QByteArray::number(3 + i) + " 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 260] >>\nendobj\n";
+                }
+                QByteArray pdf = "%PDF-1.4\n";
+                QList<int> offs;
+                for (const QByteArray& o : objs) { offs << pdf.size(); pdf += o; }
+                const int xrefPos = pdf.size();
+                pdf += QString("xref\n0 %1\n0000000000 65535 f \n").arg(objs.size() + 1).toLatin1();
+                for (int off : offs) pdf += QString("%1 00000 n \n").arg(off, 10, 10, QChar('0')).toLatin1();
+                pdf += QString("trailer\n<< /Size %1 /Root 1 0 R >>\nstartxref\n%2\n%%EOF\n").arg(objs.size() + 1).arg(xrefPos).toLatin1();
+                QFile mf(manyPath);
+                QVERIFY(mf.open(QIODevice::WriteOnly));
+                mf.write(pdf);
+            }
+            pagesTabBtn->click();
+            QVERIFY(wMem.canvas->importPdfNative(manyPath));
+            QCoreApplication::processEvents();
+            QCOMPARE(thumbList->count(), 90);
+            thumbList->item(85)->setData(Qt::UserRole + 2, true);
+            wMem.canvas->jumpToPage(1);
+            wMem.canvas->jumpToPage(0);
+            QCoreApplication::processEvents();
+            QCOMPARE(thumbList->item(85)->data(Qt::UserRole + 2).toBool(), false);
+        }
+    }
+
+    void testFavoritesSpacerTemplatesHighlighterSnapAndSmartExport() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // 1. Spacer tool shifts items below anchor Y, leaves items above untouched, and supports Undo
+        {
+            SlateMainWindow win;
+            win.resize(1000, 700);
+            win.show();
+            QCoreApplication::processEvents();
+            win.canvas->offset = QPointF(0, 0);
+            win.canvas->zoom = 1.0;
+
+            auto above = std::make_shared<BoardItem>();
+            above->kind = BoardItem::Kind::Stroke;
+            above->color = "#F8FAFC";
+            above->width = 4.0;
+            above->points = {{120.0, 90.0, 0.7}, {280.0, 95.0, 0.7}};
+            auto below = std::make_shared<BoardItem>();
+            below->kind = BoardItem::Kind::Stroke;
+            below->color = "#38BDF8";
+            below->width = 4.0;
+            below->points = {{120.0, 310.0, 0.7}, {280.0, 320.0, 0.7}};
+            win.canvas->items = {above, below};
+            win.canvas->update();
+
+            win.selectTool("spacer", false);
+            QCOMPARE(win.canvas->tool, QString("spacer"));
+            QTest::mousePress(win.canvas, Qt::LeftButton, Qt::NoModifier, QPoint(200, 200));
+            QTest::mouseMove(win.canvas, QPoint(200, 325));
+            QTest::mouseRelease(win.canvas, Qt::LeftButton, Qt::NoModifier, QPoint(200, 325));
+            QCoreApplication::processEvents();
+
+            QVERIFY(std::abs(win.canvas->items[0]->points[0].y - 90.0) < 0.01);
+            QVERIFY(std::abs(win.canvas->items[1]->points[0].y - 435.0) < 0.5);
+
+            win.canvas->undo();
+            QCoreApplication::processEvents();
+            QVERIFY(std::abs(win.canvas->items[1]->points[0].y - 310.0) < 0.5);
+        }
+
+        // 2. Quick Favorites bar, cycle_favorites tablet action, and Settings visibility toggle
+        {
+            SlateMainWindow win;
+            win.resize(1100, 750);
+            win.show();
+            QCoreApplication::processEvents();
+
+            auto* favBar = win.findChild<QWidget*>("favoritesBar");
+            QVERIFY(favBar != nullptr);
+            QVERIFY(favBar->isVisible());
+            auto* slot0 = win.findChild<QToolButton*>("favSlot_0");
+            auto* slot1 = win.findChild<QToolButton*>("favSlot_1");
+            auto* addBtn = win.findChild<QToolButton*>("favAddBtn");
+            QVERIFY(slot0 != nullptr && slot1 != nullptr && addBtn != nullptr);
+
+            // Pin a distinct new preset
+            win.selectTool("pen", false);
+            win.canvas->penKind = "pen";
+            win.canvas->strokeColor = "#22C55E";
+            win.canvas->strokeWidth = 7.0;
+            addBtn->click();
+            QCoreApplication::processEvents();
+            QVERIFY(win.findChild<QToolButton*>("favSlot_4") != nullptr);
+
+            slot0->click();
+            QCoreApplication::processEvents();
+            const QString firstColor = win.canvas->penKind == "highlighter"
+                                           ? win.canvas->highlighterColor
+                                           : win.canvas->strokeColor;
+            emit win.canvas->tabletActionTriggered("cycle_favorites", false);
+            QCoreApplication::processEvents();
+            const QString nextColor = win.canvas->penKind == "highlighter"
+                                          ? win.canvas->highlighterColor
+                                          : win.canvas->strokeColor;
+            QVERIFY(nextColor != firstColor || win.canvas->penKind == "highlighter");
+
+            SlateSettingsDialog dlg(win.prefs, win.theme, TabletDeviceInfo{}, &win);
+            auto* showFavCb = dlg.findChild<QCheckBox*>("showFavoritesCheck");
+            auto* hlSnapCb = dlg.findChild<QCheckBox*>("highlighterSnapCheck");
+            QVERIFY(showFavCb != nullptr && hlSnapCb != nullptr);
+            QCOMPARE(showFavCb->isChecked(), true);
+            showFavCb->setChecked(false);
+            hlSnapCb->setChecked(false);
+            for (auto* b : dlg.findChildren<QPushButton*>()) {
+                if (b->text() == "Apply") { b->click(); break; }
+            }
+            QCOMPARE(dlg.resultPrefs().value("show_favorites_bar").toBool(), false);
+            QCOMPARE(dlg.resultPrefs().value("highlighter_snap").toBool(), false);
+        }
+
+        // 3. Straight-line Highlighter draw-and-hold snap
+        {
+            SlateCanvas canvas(darkTheme());
+            canvas.resize(700, 500);
+            canvas.offset = QPointF(0, 0);
+            canvas.zoom = 1.0;
+            canvas.tool = "pen";
+            canvas.penKind = "highlighter";
+            canvas.highlighterColor = "#FDE047";
+            canvas.highlighterWidth = 22.0;
+            canvas.shapeSnap = true;
+            canvas.highlighterSnap = true;
+
+            QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(80, 220));
+            for (int x = 100; x <= 400; x += 20) {
+                QTest::mouseMove(&canvas, QPoint(x, 220 + ((x / 20) % 2 == 0 ? 0 : -3)));
+                QTest::qWait(8);
+            }
+            // Hold still long enough for draw-and-hold snapTimer_ (380 ms)
+            QTest::qWait(480);
+            QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 220));
+            QCoreApplication::processEvents();
+
+            QCOMPARE(canvas.items.size(), 1);
+            QCOMPARE(canvas.items[0]->kind, BoardItem::Kind::Stroke);
+            QCOMPARE(canvas.items[0]->penType, QString("highlighter"));
+            QCOMPARE(canvas.items[0]->points.size(), 2);
+            QVERIFY(std::abs(canvas.items[0]->points[0].y - canvas.items[0]->points[1].y) <= 2.0);
+
+            // Disabling highlighterSnap keeps raw multi-point freehand highlighter stroke
+            canvas.highlighterSnap = false;
+            QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(80, 300));
+            for (int x = 100; x <= 300; x += 20) {
+                QTest::mouseMove(&canvas, QPoint(x, 300 + ((x / 20) % 2 == 0 ? 2 : -2)));
+                QTest::qWait(8);
+            }
+            QTest::qWait(480);
+            QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(300, 300));
+            QCoreApplication::processEvents();
+            QCOMPARE(canvas.items.size(), 2);
+            QVERIFY(canvas.items[1]->points.size() > 4);
+        }
+
+        // 4. Structured paper templates (Margin Ruled + Cornell) render in Fixed/Continuous & Exports
+        {
+            SlateMainWindow win;
+            win.resize(900, 700);
+            win.show();
+            QCoreApplication::processEvents();
+
+            win.canvas->layoutMode = "fixed";
+            win.canvas->pageSize = "A4";
+            win.canvas->bgColor = QColor("#FFFFFF");
+            win.toggleBgPopover();
+            QCoreApplication::processEvents();
+
+            auto* marginBtn = win.findChild<QPushButton*>("bgPattern_margin_ruled");
+            auto* cornellBtn = win.findChild<QPushButton*>("bgPattern_cornell");
+            QVERIFY(marginBtn != nullptr && cornellBtn != nullptr);
+            marginBtn->click();
+            QCoreApplication::processEvents();
+            QCOMPARE(win.canvas->bgPattern, QString("margin_ruled"));
+
+            cornellBtn->click();
+            QCoreApplication::processEvents();
+            QCOMPARE(win.canvas->bgPattern, QString("cornell"));
+            win.toggleBgPopover();
+        }
+
+        // 5. Smart Export contrast adaptation + Background/Pattern overrides (PNG, PDF, SVG)
+        {
+            BoardState dark;
+            dark.layoutMode = "fixed";
+            dark.pageSize = "A4";
+            dark.bgColor = "#12141A";
+            dark.bgPattern = "grid";
+
+            auto whiteStroke = std::make_shared<BoardItem>();
+            whiteStroke->kind = BoardItem::Kind::Stroke;
+            whiteStroke->color = "#F8FAFC"; // Conflicts on white!
+            whiteStroke->width = 4.0;
+            whiteStroke->points = {{100.0, 140.0, 0.7}, {280.0, 140.0, 0.7}};
+
+            auto cyanStroke = std::make_shared<BoardItem>();
+            cyanStroke->kind = BoardItem::Kind::Stroke;
+            cyanStroke->color = "#38BDF8"; // Conflicts on white (~2.0 contrast)
+            cyanStroke->width = 4.0;
+            cyanStroke->points = {{100.0, 210.0, 0.7}, {280.0, 210.0, 0.7}};
+
+            auto deepBlueStroke = std::make_shared<BoardItem>();
+            deepBlueStroke->kind = BoardItem::Kind::Stroke;
+            deepBlueStroke->color = "#1D4ED8"; // Strong contrast on white (~6.7) -> MUST NOT change!
+            deepBlueStroke->width = 4.0;
+            deepBlueStroke->points = {{100.0, 280.0, 0.7}, {280.0, 280.0, 0.7}};
+
+            dark.items = {whiteStroke, cyanStroke, deepBlueStroke};
+
+            // A: No background override -> zero color changes!
+            SlateExportOptions noChangeOpts;
+            noChangeOpts.withBackground = true;
+            noChangeOpts.withPattern = true;
+            noChangeOpts.adaptInkContrast = true;
+            QVector<ColorAdaptPair> nonePairs;
+            const BoardState same = prepareBoardForExport(dark, noChangeOpts, &nonePairs);
+            QVERIFY(nonePairs.isEmpty());
+            QCOMPARE(same.items[0]->color, QString("#F8FAFC"));
+            QCOMPARE(same.items[1]->color, QString("#38BDF8"));
+            QCOMPARE(same.items[2]->color, QString("#1D4ED8"));
+
+            // B: Print White override -> adapts conflicting colors ONLY, leaves #1D4ED8 untouched!
+            SlateExportOptions whiteOpts;
+            whiteOpts.withBackground = true;
+            whiteOpts.withPattern = true;
+            whiteOpts.bgColorOverride = "#FFFFFF";
+            whiteOpts.patternOverride = "cornell";
+            whiteOpts.adaptInkContrast = true;
+            QVector<ColorAdaptPair> adaptedPairs;
+            const BoardState whiteBoard = prepareBoardForExport(dark, whiteOpts, &adaptedPairs);
+            QCOMPARE(QColor(whiteBoard.bgColor), QColor("#FFFFFF"));
+            QCOMPARE(whiteBoard.bgPattern, QString("cornell"));
+            QCOMPARE(adaptedPairs.size(), 2);
+            QVERIFY(whiteBoard.items[0]->color != QString("#F8FAFC"));
+            QVERIFY(colorContrastRatio(QColor(whiteBoard.items[0]->color), QColor("#FFFFFF")) >= 3.20);
+            QVERIFY(whiteBoard.items[1]->color != QString("#38BDF8"));
+            QVERIFY(colorContrastRatio(QColor(whiteBoard.items[1]->color), QColor("#FFFFFF")) >= 3.20);
+            QVERIFY(QColor(whiteBoard.items[1]->color).blue() > QColor(whiteBoard.items[1]->color).red());
+            QCOMPARE(whiteBoard.items[2]->color, QString("#1D4ED8")); // Non-conflicting color preserved verbatim!
+
+            // C: Real file export verification (PDF, PNG, SVG)
+            SlateCanvas expCanvas(darkTheme());
+            expCanvas.resize(900, 700);
+            expCanvas.restoreState(dark);
+
+            const QString pdfPath = dir.filePath("smart_export.pdf");
+            const QString pngPath = dir.filePath("smart_export.png");
+            const QString svgWhitePath = dir.filePath("smart_white.svg");
+            const QString svgOrigPath = dir.filePath("smart_orig.svg");
+            QString err;
+            QVERIFY2(expCanvas.exportPdf(pdfPath, &err, whiteOpts), qPrintable(err));
+            QVERIFY2(expCanvas.exportPng(pngPath, &err, whiteOpts), qPrintable(err));
+            QVERIFY2(exportSvgFile(svgWhitePath, expCanvas.snapshotState(), &err, whiteOpts), qPrintable(err));
+            QVERIFY2(exportSvgFile(svgOrigPath, expCanvas.snapshotState(), &err, noChangeOpts), qPrintable(err));
+
+            QVERIFY(QFileInfo(pdfPath).size() > 500);
+            QImage exportedImg(pngPath);
+            QVERIFY(!exportedImg.isNull());
+            // Page margins / white background + dark adapted ink pixels + Cornell lines must all appear
+            QCOMPARE(exportedImg.pixelColor(20, 20), QColor("#FFFFFF"));
+
+            QFile fOrig(svgOrigPath);
+            QVERIFY(fOrig.open(QIODevice::ReadOnly));
+            const QString origSvg = QString::fromUtf8(fOrig.readAll());
+            QVERIFY(origSvg.contains("#f8fafc", Qt::CaseInsensitive));
+
+            QFile fWhite(svgWhitePath);
+            QVERIFY(fWhite.open(QIODevice::ReadOnly));
+            const QString whiteSvg = QString::fromUtf8(fWhite.readAll());
+            QVERIFY(whiteSvg.contains("#ffffff", Qt::CaseInsensitive));
+            QVERIFY(whiteSvg.contains("#1d4ed8", Qt::CaseInsensitive));
+        }
+
+        // 6. Export Options dialog stays smaller (non-fullscreen), renders live side preview, and omits background controls for PDFs
+        {
+            SlateMainWindow win;
+            win.resize(1100, 750);
+            win.show();
+            QCoreApplication::processEvents();
+
+            BoardState twoPage = {};
+            twoPage.layoutMode = "fixed";
+            twoPage.pageSize = "A4";
+            twoPage.pageCount = 2;
+            twoPage.bgColor = "#12141A";
+            twoPage.bgPattern = "grid";
+            auto st = std::make_shared<BoardItem>();
+            st->kind = BoardItem::Kind::Stroke;
+            st->color = "#F8FAFC";
+            st->width = 4.0;
+            st->points = {{120.0, 140.0, 0.7}, {280.0, 140.0, 0.7}};
+            twoPage.items = {st};
+            win.canvas->restoreState(twoPage);
+
+            SlateExportOptions picked;
+            std::unique_ptr<QDialog> dlg(win.createExportOptionsDialog(SlateExportOptions::Format::Pdf, &picked));
+            dlg->show();
+            QCoreApplication::processEvents();
+
+            QVERIFY(!dlg->isFullScreen());
+            QVERIFY(!dlg->isMaximized());
+            QVERIFY(dlg->width() <= 920 && dlg->height() <= 620);
+
+            auto* bgCombo = dlg->findChild<QComboBox*>("exportBgCombo");
+            auto* patCombo = dlg->findChild<QComboBox*>("exportPatCombo");
+            auto* pvLbl = dlg->findChild<QLabel*>("exportPreviewImage");
+            auto* pvCap = dlg->findChild<QLabel*>("exportPreviewCaption");
+            auto* pvNext = dlg->findChild<QPushButton*>("exportPreviewNext");
+            QVERIFY(bgCombo != nullptr && patCombo != nullptr && pvLbl != nullptr && pvCap != nullptr && pvNext != nullptr);
+            QVERIFY(!pvLbl->pixmap().isNull());
+
+            const QColor darkCorner = pvLbl->pixmap().toImage().pixelColor(10, 10);
+            QCOMPARE(darkCorner, QColor("#12141A"));
+
+            // Switching to Print White (#FFFFFF) updates the live side preview immediately
+            const int whiteIdx = bgCombo->findData("#FFFFFF");
+            QVERIFY(whiteIdx >= 0);
+            bgCombo->setCurrentIndex(whiteIdx);
+            QCoreApplication::processEvents();
+            const QColor whiteCorner = pvLbl->pixmap().toImage().pixelColor(10, 10);
+            QCOMPARE(whiteCorner, QColor("#FFFFFF"));
+
+            // Multi-page preview navigation works
+            QVERIFY(pvCap->text().contains("Page 1 of 2"));
+            pvNext->click();
+            QCoreApplication::processEvents();
+            QVERIFY(pvCap->text().contains("Page 2 of 2"));
+            dlg->hide();
+
+            // Imported PDF: background/pattern/ink-adaptation options must NOT exist, while live preview renders PDF
+            const QString samplePdf = dir.filePath("sample_export_ui.pdf");
+            QPdfWriter pw(samplePdf);
+            pw.setPageSize(QPageSize(QPageSize::A4));
+            pw.setResolution(72);
+            QPainter pp(&pw);
+            pp.drawText(QRectF(60, 80, 300, 40), "Slate Test PDF Page 1");
+            pw.newPage();
+            pp.drawText(QRectF(60, 80, 300, 40), "Slate Test PDF Page 2");
+            pp.end();
+            QVERIFY(win.canvas->importPdfNative(samplePdf));
+
+            SlateExportOptions pdfPicked;
+            std::unique_ptr<QDialog> pdfDlg(win.createExportOptionsDialog(SlateExportOptions::Format::Pdf, &pdfPicked));
+            pdfDlg->show();
+            QCoreApplication::processEvents();
+
+            QVERIFY(!pdfDlg->isFullScreen());
+            QVERIFY(pdfDlg->width() <= 820 && pdfDlg->height() <= 560);
+            QVERIFY(pdfDlg->findChild<QCheckBox*>("exportWithBgCheck") == nullptr);
+            QVERIFY(pdfDlg->findChild<QCheckBox*>("exportWithPatCheck") == nullptr);
+            QVERIFY(pdfDlg->findChild<QComboBox*>("exportBgCombo") == nullptr);
+            QVERIFY(pdfDlg->findChild<QComboBox*>("exportPatCombo") == nullptr);
+            QVERIFY(pdfDlg->findChild<QCheckBox*>("exportAdaptCheck") == nullptr);
+            QVERIFY(pdfDlg->findChild<QFrame*>("exportPdfInfoBox") != nullptr);
+            auto* pdfPv = pdfDlg->findChild<QLabel*>("exportPreviewImage");
+            auto* pdfCap = pdfDlg->findChild<QLabel*>("exportPreviewCaption");
+            QVERIFY(pdfPv != nullptr && !pdfPv->pixmap().isNull());
+            QVERIFY(pdfCap != nullptr && pdfCap->text().contains("PDF Page 1 of 2"));
+        }
+
+        // 7. PDF Sidebar shifts PDF smoothly right + larger centered thumbnails, PDF-Only pan lock setting, and Infinite "Back to PDF"
+        {
+            const QString navPdf = dir.filePath("pdf_nav_pan_ux.pdf");
+            QPdfWriter pw(navPdf);
+            pw.setPageSize(QPageSize(QPageSize::A4));
+            pw.setResolution(72);
+            QPainter pp(&pw);
+            pp.drawText(QRectF(60, 80, 300, 40), "Page 1");
+            pw.newPage();
+            pp.drawText(QRectF(60, 80, 300, 40), "Page 2");
+            pp.end();
+
+            SlateMainWindow win;
+            win.resize(1200, 800);
+            win.show();
+            QCoreApplication::processEvents();
+            QVERIFY(win.canvas->importPdfNative(navPdf));
+            QCoreApplication::processEvents();
+
+            const double xBeforeSidebar = win.canvas->offset.x();
+            win.togglePdfSidebar(0);
+            QTRY_VERIFY_WITH_TIMEOUT(win.canvas->contentLeftInset >= 270.0, 1000);
+            QVERIFY(win.isPdfSidebarVisible());
+
+            auto* sidebar = win.findChild<QWidget*>("pdfSidebar");
+            auto* thumbList = win.findChild<QListWidget*>("pdfThumbList");
+            QVERIFY(sidebar != nullptr && thumbList != nullptr);
+            QVERIFY(sidebar->width() <= 264);
+            QVERIFY(thumbList->iconSize().width() >= 160);
+            QVERIFY(thumbList->gridSize().width() >= thumbList->viewport()->width() - 10);
+
+            // Opening sidebar shifts PDF rightward into unobstructed workspace center
+            QVERIFY2(win.canvas->offset.x() > xBeforeSidebar + 100.0,
+                     qPrintable(QString("Expected rightward shift; before=%1 after=%2")
+                                    .arg(xBeforeSidebar).arg(win.canvas->offset.x())));
+
+            // Closing sidebar shifts PDF back smoothly
+            win.togglePdfSidebar();
+            QTRY_VERIFY_WITH_TIMEOUT(win.canvas->contentLeftInset < 1.0, 1000);
+            QVERIFY(std::abs(win.canvas->offset.x() - xBeforeSidebar) < 4.0);
+
+            // Infinite mode: panning horizontally beside PDF reveals "Back to PDF" button; clicking preserves vertical Y
+            win.canvas->layoutMode = "infinite";
+            win.canvas->setZoom(1.0);
+            win.canvas->jumpToPage(0);
+            QTRY_VERIFY_WITH_TIMEOUT(!win.canvas->isPdfOffCenter(), 1000);
+            win.canvas->scrollBy(-520.0, -240.0);
+            QCoreApplication::processEvents();
+            const double yBeside = win.canvas->offset.y();
+            auto* backPill = win.findChild<QWidget*>("backToPdfPill");
+            auto* backBtn = win.findChild<QPushButton*>("backToPdfBtn");
+            QVERIFY(backPill != nullptr && backBtn != nullptr);
+            QVERIFY(backPill->isVisible());
+
+            backBtn->click();
+            QTRY_VERIFY_WITH_TIMEOUT(!win.canvas->isPdfOffCenter(), 1200);
+            QVERIFY(std::abs(win.canvas->offset.y() - yBeside) < 2.0);
+            QVERIFY(!backPill->isVisible());
+
+            // PDF-Only mode: horizontal pan locked when page fits width, unlocked when zoomed wide, and toggleable in Settings
+            win.canvas->layoutMode = "pdf_only";
+            win.canvas->allowPdfOnlyPanX = false;
+            win.canvas->setZoom(0.75);
+            win.canvas->clampPdfOnlyPanOffset();
+            const double lockedX = win.canvas->offset.x();
+            win.canvas->scrollBy(260.0, -60.0);
+            QVERIFY2(std::abs(win.canvas->offset.x() - lockedX) < 1.5,
+                     "PDF-Only mode must hold horizontal center when page fits viewport width");
+
+            win.canvas->setZoom(2.2); // wider than viewport -> pan allowed cleanly inside zoomed page
+            const double zoomedCenterX = win.canvas->offset.x();
+            win.canvas->scrollBy(140.0, 0.0);
+            QVERIFY(std::abs(win.canvas->offset.x() - zoomedCenterX) > 20.0);
+
+            // Settings toggle updates allow_pdf_only_pan_x and unlocks horizontal pan at fit zoom
+            SlateSettingsDialog dlg(win.prefs, win.theme, TabletDeviceInfo{}, &win);
+            auto* panCheck = dlg.findChild<QCheckBox*>("allowPdfOnlyPanXCheck");
+            QVERIFY(panCheck != nullptr);
+            QCOMPARE(panCheck->isChecked(), false);
+            panCheck->setChecked(true);
+            for (auto* b : dlg.findChildren<QPushButton*>()) {
+                if (b->text() == "Apply") { b->click(); break; }
+            }
+            QCOMPARE(dlg.resultPrefs().value("allow_pdf_only_pan_x").toBool(), true);
+        }
+
+        // 8. Pattern Color (popover + Settings default + .slate file persistence), Non-squished Settings layout, Start Maximized & Fullscreen restore
+        {
+            QSettings qs("Slate", "SlateWhiteboard");
+            qs.setValue("default_layout", "continuous");
+            qs.sync();
+
+            SlateMainWindow win;
+            win.resize(1380, 860);
+            win.show();
+            QCoreApplication::processEvents();
+            QTest::qWait(20);
+            QCOMPARE(win.prefs.value("start_maximized").toBool(), true);
+            QCOMPARE(win.canvas->layoutMode, QString("continuous"));
+            // Page 1 must launch centered at the resized viewport width, NOT glued off to the left
+            QVERIFY2(std::abs(win.canvas->offset.x() - win.canvas->width() * 0.5) < 3.0,
+                     qPrintable(QString("Expected centered continuous page on launch: offset.x=%1 halfW=%2")
+                                    .arg(win.canvas->offset.x()).arg(win.canvas->width() * 0.5)));
+
+            // Continuous & Fixed modes also lock horizontal pan unless zoomed wide or toggled on
+            win.canvas->allowPdfOnlyPanX = false;
+            win.canvas->setZoom(0.75);
+            const double lockedContX = win.canvas->offset.x();
+            win.canvas->scrollBy(220.0, -40.0);
+            QVERIFY(std::abs(win.canvas->offset.x() - lockedContX) < 1.5);
+            win.canvas->layoutMode = "fixed";
+            win.canvas->clampPdfOnlyPanOffset();
+            win.canvas->scrollBy(-220.0, 0.0);
+            QVERIFY(std::abs(win.canvas->offset.x() - lockedContX) < 1.5);
+            win.canvas->setZoom(2.5);
+            const double zoomedContX = win.canvas->offset.x();
+            win.canvas->scrollBy(120.0, 0.0);
+            QVERIFY(std::abs(win.canvas->offset.x() - zoomedContX) > 20.0);
+
+            // Switch back to infinite for clean fullscreen toggle test
+            win.canvas->layoutMode = "infinite";
+            qs.remove("default_layout");
+
+            auto* fsBtn = win.findChild<QToolButton*>("fullscreenBtn");
+            QVERIFY(fsBtn != nullptr);
+            fsBtn->click();
+            QCoreApplication::processEvents();
+            QVERIFY(win.isFullScreen());
+            fsBtn->click();
+            QCoreApplication::processEvents();
+            QTest::qWait(20);
+            QVERIFY(!win.isFullScreen());
+            QVERIFY2(win.width() >= 900 && win.height() >= 560,
+                     qPrintable(QString("Window shrank after exiting fullscreen: %1x%2").arg(win.width()).arg(win.height())));
+
+            // Switch pattern to grid and pick custom preset pattern color (#F43F5E) from bgPopover_
+            win.canvas->bgPattern = "grid";
+            win.toggleBgPopover();
+            QCoreApplication::processEvents();
+
+            auto* patColBtn = win.findChild<QToolButton*>("bgPatternColor_f43f5e");
+            auto* patAutoBtn = win.findChild<QPushButton*>("bgPatternColor_auto");
+            QVERIFY(patColBtn != nullptr && patAutoBtn != nullptr);
+            patColBtn->click();
+            QCoreApplication::processEvents();
+            QCOMPARE(win.canvas->patternColor, QColor("#F43F5E"));
+
+            // Round-trip save/load preserves patternColor
+            const QString patPath = dir.filePath("pattern_color_rt.slate");
+            QString err;
+            QVERIFY2(saveSlateFile(patPath, win.canvas->snapshotState(), &err), qPrintable(err));
+            BoardState loaded;
+            QVERIFY2(loadSlateFile(patPath, loaded, &err), qPrintable(err));
+            QCOMPARE(QColor(loaded.patternColor), QColor("#F43F5E"));
+
+            patAutoBtn->click();
+            QCoreApplication::processEvents();
+            QVERIFY(!win.canvas->patternColor.isValid());
+            win.toggleBgPopover();
+
+            // Compact (840x620) Settings dialog: Defaults tab inside QScrollArea keeps controls unsquished & stores default_pattern_color + start_maximized
+            SlateSettingsDialog dlg(win.prefs, win.theme, TabletDeviceInfo{}, &win);
+            dlg.show();
+            auto* navList = dlg.findChild<QListWidget*>();
+            QVERIFY(navList != nullptr);
+            navList->setCurrentRow(1); // App Defaults tab
+            QCoreApplication::processEvents();
+
+            auto* szCombo = dlg.findChild<QComboBox*>("defaultPageSizeCombo");
+            auto* defPatColBtn = dlg.findChild<QPushButton*>("defaultPatternColor_38bdf8");
+            auto* maxCb = dlg.findChild<QCheckBox*>("startMaximizedCheck");
+            QVERIFY(szCombo != nullptr && defPatColBtn != nullptr && maxCb != nullptr);
+            QVERIFY2(szCombo->height() >= 24, qPrintable(QString("Settings combo squished: h=%1").arg(szCombo->height())));
+            QCOMPARE(maxCb->isChecked(), true);
+
+            defPatColBtn->click();
+            maxCb->setChecked(false);
+            for (auto* b : dlg.findChildren<QPushButton*>()) {
+                if (b->text() == "Apply") { b->click(); break; }
+            }
+            QCOMPARE(QColor(dlg.resultPrefs().value("default_pattern_color").toString()), QColor("#38BDF8"));
+            QCOMPARE(dlg.resultPrefs().value("start_maximized").toBool(), false);
+        }
+
+        // 9. Trackpad NativeGesture pinch-zoom & 2-finger pan without pen disturbance, fast mouse wheel scroll, clean Light/Dark scrollbars
+        {
+            SlateMainWindow win;
+            win.resize(1100, 760);
+            win.show();
+            QCoreApplication::processEvents();
+
+            // Pen stays selected throughout trackpad gestures and zero stray strokes are created
+            win.selectTool("pen", false);
+            win.canvas->setZoom(1.0);
+            const QPointF anchor(550, 380);
+            QNativeGestureEvent zoomEv(Qt::ZoomNativeGesture, QPointingDevice::primaryPointingDevice(),
+                                       2, anchor, anchor, win.canvas->mapToGlobal(anchor), 0.25, QPointF(), 0);
+            QCoreApplication::sendEvent(win.canvas, &zoomEv);
+            QVERIFY(win.canvas->zoom > 1.20);
+            QCOMPARE(win.canvas->tool, QString("pen"));
+            QCOMPARE(win.canvas->items.size(), 0);
+
+            // Mouse wheel notch (120) AND Wayland phase/null-angleDelta fallback both scroll fast (>= 320 px)
+            const double yBeforeWheel = win.canvas->offset.y();
+            QWheelEvent wheelEv(anchor, win.canvas->mapToGlobal(anchor), QPoint(0, -15), QPoint(0, -120),
+                                Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false, Qt::MouseEventNotSynthesized);
+            QCoreApplication::sendEvent(win.canvas, &wheelEv);
+            QVERIFY2((yBeforeWheel - win.canvas->offset.y()) >= 320.0,
+                     qPrintable(QString("Mouse wheel scrolled too slowly: dy=%1")
+                                    .arg(yBeforeWheel - win.canvas->offset.y())));
+
+            const double yBeforeRaw = win.canvas->offset.y();
+            QWheelEvent rawMouseEv(anchor, win.canvas->mapToGlobal(anchor), QPoint(0, -15), QPoint(0, 0),
+                                   Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false, Qt::MouseEventNotSynthesized);
+            QCoreApplication::sendEvent(win.canvas, &rawMouseEv);
+            QVERIFY2((yBeforeRaw - win.canvas->offset.y()) >= 300.0,
+                     qPrintable(QString("Raw Wayland mouse axis scrolled too slowly: dy=%1")
+                                    .arg(yBeforeRaw - win.canvas->offset.y())));
+
+            // Genuine trackpad 2-finger scroll (MouseEventSynthesizedBySystem + pixelDelta) scales smoothly
+            const double yBeforePad = win.canvas->offset.y();
+            QWheelEvent padEv(anchor, win.canvas->mapToGlobal(anchor), QPoint(0, -18), QPoint(0, -18),
+                              Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false, Qt::MouseEventSynthesizedBySystem);
+            QCoreApplication::sendEvent(win.canvas, &padEv);
+            QVERIFY(std::abs((yBeforePad - win.canvas->offset.y()) - 28.8) < 0.5);
+
+            // Light & Dark scrollbar stylesheets cover vertical + horizontal + arrow/corner subcontrols cleanly
+            if (win.theme.isDark) win.toggleTheme(); // switch to Light mode
+            QCoreApplication::processEvents();
+            auto* sb = win.findChild<QScrollBar*>();
+            auto* sidebar = win.findChild<QWidget*>("pdfSidebar");
+            auto* searchList = win.findChild<QListWidget*>("pdfSearchList");
+            QVERIFY(sb != nullptr && sidebar != nullptr && searchList != nullptr);
+            QCOMPARE(searchList->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+            QVERIFY(sb->styleSheet().contains("add-page:vertical"));
+            QVERIFY(sb->styleSheet().contains("up-arrow:vertical"));
+            QVERIFY(sb->styleSheet().contains("#64748B"));
+            QVERIFY(sidebar->styleSheet().contains("add-page:vertical"));
+            QVERIFY(sidebar->styleSheet().contains("QScrollBar:horizontal"));
+            QVERIFY(sidebar->styleSheet().contains("QAbstractScrollArea::corner"));
+            QVERIFY(sidebar->styleSheet().contains("#94A3B8"));
+
+            // Active Pen button uses tinted accent border/glass instead of solid accent flood
+            QToolButton* penBtn = nullptr;
+            for (auto* b : win.findChildren<QToolButton*>()) {
+                if (b->toolTip().startsWith("Pen")) { penBtn = b; break; }
+            }
+            QVERIFY(penBtn != nullptr);
+            QVERIFY(penBtn->styleSheet().contains("2px solid"));
+        }
+
+        // 10. PDF Memory Optimization: disk-backed QPdfDocument avoids duplicating raw pdfBytes in RAM & resetForNewBoard purges caches/undo
+        {
+            const QString memPdf = dir.filePath("mem_opt.pdf");
+            QPdfWriter pw(memPdf);
+            pw.setPageSize(QPageSize(QPageSize::A4));
+            pw.setResolution(72);
+            QPainter pp(&pw);
+            pp.drawText(QRectF(60, 80, 300, 40), "Memory Test Page 1");
+            pw.newPage();
+            pp.drawText(QRectF(60, 80, 300, 40), "Memory Test Page 2");
+            pp.end();
+
+            SlateMainWindow win;
+            win.resize(1100, 760);
+            win.show();
+            QCoreApplication::processEvents();
+            QVERIFY(win.canvas->importPdfNative(memPdf));
+            QVERIFY(win.canvas->hasLivePdfDoc());
+            QVERIFY2(win.canvas->pdfBytes().isEmpty(),
+                     "Disk-imported PDF must stream via QPdfDocument::load(path) instead of pinning full QByteArray copy");
+
+            // Vector overlay export still succeeds cleanly via sourcePdfPath even with empty pdfBytes()
+            const QString overlayOut = dir.filePath("mem_opt_overlay.pdf");
+            QString err;
+            QVERIFY2(win.canvas->exportPdf(overlayOut, &err), qPrintable(err));
+            QVERIFY(QFileInfo(overlayOut).size() > 500);
+
+            // resetForNewBoard clears PDF, items, sidebar list, and undo history
+            win.canvas->resetForNewBoard();
+            QCoreApplication::processEvents();
+            QVERIFY(!win.canvas->hasPdf());
+            QVERIFY(!win.canvas->hasLivePdfDoc());
+            QCOMPARE(win.canvas->items.size(), 0);
+            win.canvas->undo(); // Must remain empty (no leftover 1GB PDF undo snapshot!)
+            QCOMPARE(win.canvas->items.size(), 0);
+
+            // Cloning an Image item drops decoded cachedImage so undo snapshots do not duplicate bitmaps
+            BoardItem imgItem;
+            imgItem.kind = BoardItem::Kind::Image;
+            imgItem.cachedImage = QImage(32, 32, QImage::Format_ARGB32);
+            auto cloned = imgItem.clone();
+            QVERIFY(cloned->cachedImage.isNull());
+        }
+    }
+
+    void testSmoothWritingEngineCubicRibbonsOneEuroAndCache() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        // 1. Centripetal Catmull-Rom Cubic Bezier spline uses CurveToElement & passes near/through control knots
+        BoardItem curve;
+        curve.kind = BoardItem::Kind::Stroke;
+        curve.width = 8.0;
+        curve.color = "#38BDF8";
+        curve.points = {{20, 100, 0.2}, {70, 40, 0.55}, {130, 110, 0.95}, {190, 50, 0.25}};
+        const QPainterPath& sp = curve.ensureSplinePath(true);
+        bool hasCubic = false;
+        for (int i = 0; i < sp.elementCount(); ++i) {
+            if (sp.elementAt(i).type == QPainterPath::CurveToElement) { hasCubic = true; break; }
+        }
+        QVERIFY2(hasCubic, "Smooth ink must generate Catmull-Rom cubic Bezier segments");
+        QVERIFY(sp.contains(QPointF(70, 40)) || QLineF(sp.pointAtPercent(0.35), QPointF(70, 40)).length() < 14.0);
+
+        // 2. Variable-width ribbon produces WindingFill closed outline thicker at peak pressure (x=130) than light start (x=20)
+        QVERIFY(curve.hasVariableWidth(true, false));
+        const QPainterPath& ribSoft = curve.ensureRibbonPath(true, true, false, 0.72);
+        const QPainterPath& ribFirm = curve.ensureRibbonPath(true, true, false, 1.35);
+        QCOMPARE(ribSoft.fillRule(), Qt::WindingFill);
+        QVERIFY(!ribSoft.isEmpty());
+        QVERIFY(ribSoft.contains(QPointF(130, 110)));
+        // Verify width swell: x=130 slice taller than x=20 slice AND soft curve thicker mid-pressure than firm
+        auto verticalSpanAt = [](const QPainterPath& path, double x) {
+            double top = 1e9, bot = -1e9;
+            for (int y = 0; y <= 200; ++y) {
+                if (path.contains(QPointF(x, y))) {
+                    top = std::min(top, static_cast<double>(y));
+                    bot = std::max(bot, static_cast<double>(y));
+                }
+            }
+            return bot - top;
+        };
+        QVERIFY(verticalSpanAt(ribSoft, 130) > verticalSpanAt(ribSoft, 20));
+        QVERIFY(verticalSpanAt(ribSoft, 70) >= verticalSpanAt(ribFirm, 70));
+
+        // SVG exports variable-width stroke cleanly with zero XML errors
+        BoardState svgSt;
+        svgSt.items.append(std::make_shared<BoardItem>(curve));
+        const QString svgPath = dir.filePath("ribbon.svg");
+        QVERIFY(exportSvgFile(svgPath, svgSt));
+        QFile sf(svgPath);
+        QVERIFY(sf.open(QIODevice::ReadOnly));
+        const QString xml = QString::fromUtf8(sf.readAll());
+        QVERIFY(xml.contains("fill-rule=\"nonzero\""));
+        QVERIFY(!xml.contains("stroke-width=\"8\""));
+
+        // 3. Adaptive One-Euro tablet filter stabilizes micro-jitter while tracking fast movement & landing release point
+        SlateCanvas canvas(darkTheme());
+        canvas.resize(800, 600);
+        canvas.offset = QPointF(0, 0);
+        canvas.zoom = 1.0;
+        canvas.tool = "pen";
+        canvas.shapeSnap = false;
+        canvas.strokeStabilizer = 0.65;
+        canvas.inkPrediction = true;
+
+        auto* stylus = new QPointingDevice("TestStylus", 9001, QInputDevice::DeviceType::Stylus,
+                                           QPointingDevice::PointerType::Pen,
+                                           QInputDevice::Capability::Position | QInputDevice::Capability::Pressure,
+                                           1, 0, QString(), QPointingDeviceUniqueId::fromNumericId(9001), &canvas);
+        auto sendTab = [&](QEvent::Type t, QPointF pos, double pr) {
+            QTabletEvent ev(t, stylus, pos, pos, pr, 0, 0, 0.0, 0.0, 0.0,
+                            Qt::NoModifier, Qt::LeftButton, Qt::LeftButton);
+            QCoreApplication::sendEvent(&canvas, &ev);
+        };
+        sendTab(QEvent::TabletPress, QPointF(100, 200), 0.5);
+        for (int i = 1; i <= 14; ++i) {
+            const double jx = 100.0 + i * 6.0;
+            const double jy = 200.0 + ((i % 2 == 0) ? 3.5 : -3.5);
+            QTest::qWait(8);
+            sendTab(QEvent::TabletMove, QPointF(jx, jy), 0.55);
+        }
+        sendTab(QEvent::TabletRelease, QPointF(190, 200), 0.55);
+        QCOMPARE(canvas.items.size(), 1);
+        double maxDev = 0.0;
+        for (int i = 1; i + 1 < canvas.items[0]->points.size(); ++i) {
+            maxDev = std::max(maxDev, std::abs(canvas.items[0]->points[i].y - 200.0));
+        }
+        QVERIFY2(maxDev < 2.6, qPrintable(QString("One-Euro stabilizer did not damp +-3.5px jitter: maxDev=%1").arg(maxDev)));
+        QCOMPARE(canvas.items[0]->points.last().x, 190.0);
+        QCOMPARE(canvas.items[0]->points.last().y, 200.0);
+
+        // 4. Static scene cache renders active stroke over 400 background strokes smoothly with clean image output
+        for (int i = 0; i < 400; ++i) {
+            auto bgSt = std::make_shared<BoardItem>();
+            bgSt->kind = BoardItem::Kind::Stroke;
+            bgSt->color = "#64748B";
+            bgSt->points = {{10.0, 20.0 + (i % 200), 0.7}, {200.0, 30.0 + (i % 200), 0.7}};
+            canvas.items.append(bgSt);
+        }
+        canvas.releaseMemory();
+        canvas.strokeColor = "#22C55E";
+        canvas.strokeWidth = 6.0;
+        QTest::mousePress(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(400, 300));
+        QTest::mouseMove(&canvas, QPoint(460, 320));
+        QCoreApplication::processEvents();
+        QTest::mouseMove(&canvas, QPoint(540, 310));
+        QCoreApplication::processEvents();
+        QTest::mouseRelease(&canvas, Qt::LeftButton, Qt::NoModifier, QPoint(540, 310));
+        const QImage grab = canvas.grab().toImage();
+        const QColor tipCol = grab.pixelColor(540, 310);
+        QVERIFY(tipCol.green() > 160 && tipCol.red() < 80);
+
+        // 5. Settings dialog persists stabilizer, pressure feel & predictive ink
+        SlateMainWindow win;
+        SlateSettingsDialog dlg(win.prefs, win.theme, TabletDeviceInfo{}, &win);
+        auto* stabSl = dlg.findChild<QSlider*>("strokeStabilizerSlider");
+        auto* pCurve = dlg.findChild<QComboBox*>("pressureCurveCombo");
+        auto* predCb = dlg.findChild<QCheckBox*>("inkPredictionCheck");
+        QVERIFY(stabSl && pCurve && predCb);
+        stabSl->setValue(75);
+        pCurve->setCurrentIndex(0);
+        predCb->setChecked(false);
+        for (auto* b : dlg.findChildren<QPushButton*>()) {
+            if (b->text() == "Apply") { b->click(); break; }
+        }
+        QCOMPARE(dlg.resultPrefs().value("stroke_stabilizer").toInt(), 75);
+        QVERIFY(std::abs(dlg.resultPrefs().value("pressure_curve").toDouble() - 0.72) < 0.02);
+        QCOMPARE(dlg.resultPrefs().value("ink_prediction").toBool(), false);
+    }
+
+    void testMotionZoomCacheToolbarsPinnedBarAndColorPicker() {
+        // 1. Custom SlateColorPickerDialog sets HSV/Hex & optional alpha cleanly
+        {
+            SlateColorPickerDialog cp(QColor("#3B82F6"), darkTheme(), "Test Picker", true);
+            auto* hex = cp.findChild<QLineEdit*>("colorPickerHexInput");
+            QVERIFY(hex != nullptr);
+            hex->setText("#80EF4444");
+            emit hex->textEdited("#80EF4444");
+            QCOMPARE(cp.selectedColor().red(), 0xEF);
+            QCOMPARE(cp.selectedColor().green(), 0x44);
+            QCOMPARE(cp.selectedColor().blue(), 0x44);
+            QCOMPARE(cp.selectedColor().alpha(), 0x80);
+        }
+
+        // 2. Settings dialog prevents main toolbar & pinned tool settings bar from colliding on the same edge
+        {
+            QVariantMap p;
+            p["toolbar_pos"] = "bottom";
+            p["tool_props_mode"] = "pinned";
+            p["tool_props_pos"] = "bottom"; // deliberate conflict on open -> auto-resolved
+            SlateSettingsDialog dlg(p, darkTheme());
+            auto* mainCb = dlg.findChild<QComboBox*>("mainToolbarPosCombo");
+            auto* modeCb = dlg.findChild<QComboBox*>("toolPropsModeCombo");
+            auto* propsCb = dlg.findChild<QComboBox*>("toolPropsPosCombo");
+            QVERIFY(mainCb && modeCb && propsCb);
+            QVERIFY(propsCb->currentData().toString() != "bottom");
+
+            // Switch main toolbar to top -> props stays separate; if moved onto props edge, props shifts away
+            mainCb->setCurrentIndex(mainCb->findData("top"));
+            QVERIFY(propsCb->currentData().toString() != mainCb->currentData().toString());
+            const QString occupied = mainCb->currentData().toString();
+            const int occupiedIdx = propsCb->findData(occupied);
+            QVERIFY(!propsCb->model()->flags(propsCb->model()->index(occupiedIdx, 0)).testFlag(Qt::ItemIsEnabled));
+
+            // Set main = bottom, props = top -> Apply saves cleanly
+            mainCb->setCurrentIndex(mainCb->findData("bottom"));
+            propsCb->setCurrentIndex(propsCb->findData("top"));
+            for (auto* b : dlg.findChildren<QPushButton*>()) {
+                if (b->text() == "Apply") { b->click(); break; }
+            }
+            QCOMPARE(dlg.resultPrefs().value("toolbar_pos").toString(), QString("bottom"));
+            QCOMPARE(dlg.resultPrefs().value("tool_props_mode").toString(), QString("pinned"));
+            QCOMPARE(dlg.resultPrefs().value("tool_props_pos").toString(), QString("top"));
+        }
+
+        // 3. Cold launch with persisted pinned mode + 4-edge Main Toolbar + Pinned Tool Settings Bar layout & zero overlap
+        {
+            QSettings qs("Slate", "SlateWhiteboard");
+            qs.setValue("toolbar_pos", "left");
+            qs.setValue("tool_props_mode", "pinned");
+            qs.setValue("tool_props_pos", "top");
+            qs.sync();
+        }
+        SlateMainWindow win;
+        win.resize(1200, 780);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+
+        auto* propsBar = win.findChild<QWidget*>("toolPropsBar");
+        auto* badge = propsBar ? propsBar->findChild<QLabel*>("toolPropsBadge") : nullptr;
+        QVERIFY(propsBar != nullptr && badge != nullptr);
+        QVERIFY(propsBar->isVisible());
+        QCOMPARE(badge->text(), QString("PEN"));
+
+        // Switching to shape updates persistent pinned bar immediately; clicking again keeps it visible
+        win.selectTool("shape", true);
+        badge = propsBar->findChild<QLabel*>("toolPropsBadge");
+        QVERIFY(badge != nullptr);
+        QCOMPARE(badge->text(), QString("SHAPE"));
+        QVERIFY(propsBar->height() >= 38 && propsBar->height() <= 52);
+        QToolButton* noFillBtn = nullptr;
+        QToolButton* widthBtn = nullptr;
+        for (auto* b : propsBar->findChildren<QToolButton*>()) {
+            if (b->toolTip() == "No Fill") noFillBtn = b;
+            if (b->toolTip() == "Stroke Width: 12 px") widthBtn = b;
+        }
+        QVERIFY(noFillBtn != nullptr && widthBtn != nullptr);
+        QVERIFY(!noFillBtn->icon().isNull());
+        QVERIFY(!widthBtn->icon().isNull());
+        QCOMPARE(noFillBtn->width(), noFillBtn->height());
+        QCOMPARE(noFillBtn->width() % 2, 0);
+        win.selectTool("shape", true);
+        QVERIFY(propsBar->isVisible());
+
+        // Switching to pan keeps persistent bar visible with minimal indicator
+        win.selectTool("pan", true);
+        QVERIFY(propsBar->isVisible());
+        badge = propsBar->findChild<QLabel*>("toolPropsBadge");
+        QVERIFY(badge != nullptr);
+        QCOMPARE(badge->text(), QString("PAN"));
+
+        // Left toolbar + Top pinned bar do not intersect
+        QVERIFY(propsBar->geometry().top() <= 60);
+
+        // 4. Temporary pan/zoom motion cache smooth scroll + zoom + clean settle without visual corruption
+        win.selectTool("pen", false);
+        win.canvas->bgColor = QColor("#12141A");
+        win.canvas->bgPattern = "plain";
+        auto stroke = std::make_shared<BoardItem>();
+        stroke->kind = BoardItem::Kind::Stroke;
+        stroke->color = "#22C55E";
+        stroke->width = 12.0;
+        stroke->points = {{100, 100, 0.7}, {260, 100, 0.7}};
+        win.canvas->items.append(stroke);
+        win.canvas->offset = QPointF(0, 0);
+        win.canvas->zoom = 1.0;
+        win.canvas->releaseMemory();
+        win.canvas->repaint();
+
+        // Trigger smooth pan & zoom motion across wheel/scrollBy and settle timer (110ms)
+        win.canvas->scrollBy(24.0, 18.0);
+        const QPointF anchor(200, 120);
+        win.canvas->setZoom(1.25, &anchor);
+        win.canvas->repaint();
+        QTest::qWait(150); // allow motionSettleTimer_ to purge temporary motionCache_ and sharpen
+        win.canvas->repaint();
+        const QImage settled = win.canvas->grab().toImage();
+        const QColor p = settled.pixelColor(qRound(180 * 1.25 + win.canvas->offset.x()),
+                                            qRound(100 * 1.25 + win.canvas->offset.y()));
+        QVERIFY2(p.green() > 160 && p.red() < 80, "Settled zoom render must crisp-render vector stroke");
     }
 
 private:

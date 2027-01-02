@@ -49,6 +49,7 @@ const QVector<QString>& highlighterSwatches();
 const QVector<std::pair<QString, QString>>& stickyColors();
 const QVector<std::pair<QString, QString>>& bgPresetsDark();
 const QVector<std::pair<QString, QString>>& bgPresetsLight();
+const QVector<std::pair<QString, QString>>& patternColorPresets();
 const QVector<std::pair<QString, QString>>& backgroundPatterns();
 const QVector<PageSizeDef>& pageSizes();
 QSizeF pageDimensions(const QString& sizeKey, const QString& orientation);

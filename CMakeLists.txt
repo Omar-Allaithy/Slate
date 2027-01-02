@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(Slate VERSION 0.8.0 LANGUAGES CXX)
+project(Slate VERSION 0.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,6 +20,8 @@ add_library(slate_core STATIC
     src/tablet_detector.cpp
     src/canvas.h
     src/canvas.cpp
+    src/color_picker.h
+    src/color_picker.cpp
     src/settings_dialog.h
     src/settings_dialog.cpp
     src/ui.h

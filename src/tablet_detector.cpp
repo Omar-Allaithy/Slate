@@ -25,6 +25,7 @@ const QVector<TabletActionDef>& tabletActionDefs() {
         {"pen", "Pen Tool", true},
         {"highlighter", "Highlighter", true},
         {"shape", "Shape Tool", true},
+        {"spacer", "Insert Space Tool", true},
         {"laser", "Laser Pointer", true},
         {"undo", "Undo", false},
         {"redo", "Redo", false},
@@ -34,6 +35,7 @@ const QVector<TabletActionDef>& tabletActionDefs() {
         {"prev_page", "Previous Page", false},
         {"next_page", "Next Page", false},
         {"cycle_color", "Cycle Tool Color / Shape", false},
+        {"cycle_favorites", "Cycle Favorite Slot", false},
         {"toggle_zen", "Toggle Zen Mode", false},
         {"none", "Do Nothing", false},
     };

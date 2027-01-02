@@ -135,6 +135,19 @@ const QVector<std::pair<QString, QString>>& bgPresetsLight() {
     return v;
 }
 
+const QVector<std::pair<QString, QString>>& patternColorPresets() {
+    static const QVector<std::pair<QString, QString>> v = {
+        {"Slate", "#64748B"},
+        {"Sky", "#38BDF8"},
+        {"Teal", "#14B8A6"},
+        {"Amber", "#F59E0B"},
+        {"Rose", "#F43F5E"},
+        {"Ink Dark", "#1E293B"},
+        {"Ink Light", "#E2E8F0"},
+    };
+    return v;
+}
+
 const QVector<std::pair<QString, QString>>& backgroundPatterns() {
     static const QVector<std::pair<QString, QString>> v = {
         {"none", "Plain"},
@@ -142,6 +155,8 @@ const QVector<std::pair<QString, QString>>& backgroundPatterns() {
         {"grid", "Graph"},
         {"wide_grid", "Wide"},
         {"ruled", "Ruled"},
+        {"margin_ruled", "Margin"},
+        {"cornell", "Cornell"},
         {"isometric", "Isometric"},
         {"hybrid", "Blueprint"},
     };

@@ -8,6 +8,8 @@
 #include <QElapsedTimer>
 #include <QHash>
 #include <QImage>
+#include <QList>
+#include <QPdfLink>
 #include <QPointF>
 #include <QRectF>
 #include <QSet>
@@ -20,7 +22,9 @@
 
 class QBuffer;
 class QPdfDocument;
+class QPdfLinkModel;
 class QTextEdit;
+class QVariantAnimation;
 
 namespace slate {
 
@@ -63,12 +67,20 @@ public:
     void removeLastPage();
     void jumpToPage(int idx);
     void scrollBy(double dxScreen, double dyScreen);
+    double idealViewCenterX() const;
+    void setContentLeftInset(double insetPx, bool animate = true);
+    bool isPdfOffCenter() const;
+    void returnToPdfAtCurrentY(bool animate = true);
+    void clampPdfOnlyPanOffset();
+    void cancelCameraAnimation();
 
     // Editing & undo
     void pushUndo();
     void undo();
     void redo();
     void clearBoard();
+    void resetForNewBoard();
+    void releaseMemory();
     void deleteSelected();
     void selectAll();
     void clearSelection();
@@ -92,9 +104,21 @@ public:
     void importPdfAsync(const QString& path);
     void cancelAsyncTask();
     bool hasLivePdfDoc() const;
+    QPdfDocument* pdfDocument() const { return pdfDoc_.get(); }
+    void jumpToPdfLocation(int pdfPageIdx, const QPointF& ptLocation = QPointF());
+    void setPdfSearchHighlights(int activePdfPage, const QRectF& activeRect,
+                                const QHash<int, QList<QRectF>>& matchesByPage);
+    void clearPdfSearchHighlights();
+    bool followPdfLinkAtWorldPos(const QPointF& worldPos);
+    bool hasPendingEditActivity() const {
+        return activeStroke_ != nullptr || activeShape_ != nullptr || eraseInProgress_ || spacingActive_ || inlineEditor_ != nullptr;
+    }
     QByteArray pdfBytes() const { return pdfBytes_; }
-    bool exportPdf(const QString& path, QString* errOut = nullptr);
-    bool exportPng(const QString& path, QString* errOut = nullptr);
+    bool exportPdf(const QString& path, QString* errOut = nullptr, const SlateExportOptions& opts = SlateExportOptions{});
+    bool exportPng(const QString& path, QString* errOut = nullptr, const SlateExportOptions& opts = SlateExportOptions{});
+    QImage renderExportPreview(const SlateExportOptions& opts, const QSize& maxPxSize,
+                               int pageIdx = -1, QString* captionOut = nullptr,
+                               int* pageCountOut = nullptr) const;
 
     // Serialization
     BoardState snapshotState() const;
@@ -113,6 +137,7 @@ public:
 
     QColor bgColor;
     QString bgPattern = "dots";
+    QColor patternColor;
     int gridSpacing = 32;
     double gridOpacity = 0.22;
 
@@ -122,9 +147,13 @@ public:
     QString pageOrientation = "portrait";
     int pageCount = 1;
     bool showPageBorders = true;
+    bool allowPdfOnlyPanX = false;
+    double contentLeftInset = 0.0;
 
     // Independent tool state
     QString tool = "pen";
+    QString penKind = "pen";            // pen | highlighter
+    QString lastInkPenKind = "pen";     // last non-highlighter pen kind
     QString shapeType = "rect";         // rect | ellipse | triangle | diamond | line | arrow | coord2d | coord3d
     QString selectMode = "rect";        // rect | lasso
     QString cursorStyle = "crosshair";  // crosshair | dot | ring | system
@@ -139,8 +168,13 @@ public:
     QString eraserMode = "whole";  // whole | partial
     double eraserRadius = 24.0;
     bool pressureSensitivity = true;
+    bool tiltSensitivity = true;
     bool smoothInk = true;
+    double strokeStabilizer = 0.45;  // 0.0..1.0 adaptive One-Euro stabilization
+    double pressureGamma = 1.0;      // <1.0 soft, 1.0 balanced, >1.0 firm
+    bool inkPrediction = true;       // velocity lookahead tail while drawing
     bool shapeSnap = true;
+    bool highlighterSnap = true;
     int laserFadeMs = 650;
     bool eraserFadePreview = true;
     bool autoSelectImage = true;
@@ -165,6 +199,8 @@ signals:
     void canvasClicked();
     void temporaryToolChanged(const QString& tempKey);
     void tabletActionTriggered(const QString& actionKey, bool isToolToggle);
+    void pdfDocumentAboutToClear();
+    void pdfDocumentChanged();
     void pdfPagesChanged(int currentIdx, int totalPages);
     void scrollChanged();
     void imageInserted();
@@ -175,12 +211,14 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent* event) override;
+    bool event(QEvent* event) override;
     void tabletEvent(QTabletEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
     void keyPressEvent(QKeyEvent* event) override;
     void keyReleaseEvent(QKeyEvent* event) override;
     void enterEvent(QEnterEvent* event) override;
@@ -193,13 +231,31 @@ protected:
 private:
     enum class ResizeCorner { None, TopLeft, TopRight, BottomLeft, BottomRight, Top, Bottom, Left, Right };
 
-    void paintPatternInWorldRect(QPainter& p, const QRectF& rect) const;
+    void paintPatternInWorldRect(QPainter& p, const QRectF& rect, bool isPageSheet = false) const;
+    void paintPatternWithConfig(QPainter& p, const QRectF& rect, const QString& pat,
+                                const QColor& bg, int spacing, double op, bool isPageSheet,
+                                const QColor& patColor = QColor()) const;
     void paintItem(QPainter& p, const BoardItem& it, bool isPreview = false, bool forExport = false) const;
     const QImage& resolveItemImage(const BoardItem& it, bool forExport) const;
     void loadPdfDocFromBytes(const QByteArray& bytes);
-    void clearPdfDoc();
+    void loadPdfDocFromFile(const QString& filePath);
+    void clearPdfDoc(bool emitChanged = true);
+    QPdfLink pdfLinkAtWorldPos(const QPointF& worldPos) const;
+    bool activatePdfLink(const QPdfLink& link);
+    void paintPdfSearchHighlights(QPainter& p, const QRectF& cullRect) const;
+    void paintLayerOrderedItems(QPainter& p, const QVector<int>& indices, const QRectF& cullRect, bool forExport) const;
+    void paintLayerOrderedState(QPainter& p, const BoardState& st, const QRectF& cullRect, bool forExport) const;
     void rebuildPageOffsets();
-    void markSpatialDirty() const { spatialDirty_ = true; }
+    void detachLockedItems();
+    void markSpatialDirty() const { spatialDirty_ = true; invalidateStaticCache(); }
+    void invalidateStaticCache() const;
+    void beginCameraMotion();
+    void endCameraMotion();
+    void paintStaticScene(QPainter& p) const;
+    void applyCanvasWorldTransform(QPainter& p, bool withPageClip) const;
+    void resetInkFilter(const QPointF& worldPos, double pressure, double tilt);
+    StrokePoint filterInkSample(const QPointF& rawWorld, double rawPressure, double rawTilt);
+    void updateInkPrediction();
     void ensureSpatialIndex() const;
     QVector<int> querySpatialIndices(const QRectF& worldRect) const;
     void paintStroke(QPainter& p, const BoardItem& it, double alphaMul = 1.0) const;
@@ -221,8 +277,8 @@ private:
     void maybeExpandContinuousPages(double worldY);
     void updateCurrentPageFromScroll();
     QString effectiveTool() const;
-    void handlePress(const QPointF& screenPos, Qt::MouseButtons buttons, Qt::KeyboardModifiers mods, double pressure, bool isEraserTip);
-    void handleMove(const QPointF& screenPos, Qt::MouseButtons buttons, Qt::KeyboardModifiers mods, double pressure, bool isEraserTip);
+    void handlePress(const QPointF& screenPos, Qt::MouseButtons buttons, Qt::KeyboardModifiers mods, double pressure, bool isEraserTip, double tilt = 0.0);
+    void handleMove(const QPointF& screenPos, Qt::MouseButtons buttons, Qt::KeyboardModifiers mods, double pressure, bool isEraserTip, double tilt = 0.0);
     void handleRelease(const QPointF& screenPos);
     void startInlineEdit(const std::shared_ptr<BoardItem>& item, bool isNew = false);
     void commitInlineEdit(bool cancel = false);
@@ -244,7 +300,8 @@ private:
 
     UndoSnapshot makeSnapshot() const;
     void applySnapshot(const UndoSnapshot& snap);
-    void renderSceneForPdf(QPainter& p, const QRectF& worldRect, bool drawBackground) const;
+    void renderSceneForPdf(QPainter& p, const QRectF& worldRect, const BoardState& st,
+                           bool drawBackground, bool drawPattern, bool isPageSheet) const;
 
     ThemePalette theme_;
     QVector<UndoSnapshot> undoStack_;
@@ -252,6 +309,56 @@ private:
 
     std::shared_ptr<BoardItem> activeStroke_;
     std::shared_ptr<BoardItem> activeShape_;
+
+    struct OneEuroAxis {
+        bool init = false;
+        double xPrev = 0.0;
+        double dxPrev = 0.0;
+        void reset() { init = false; xPrev = 0.0; dxPrev = 0.0; }
+        double filter(double x, double dt, double minCutoff, double beta, double dCutoff = 1.0) {
+            if (!init) { init = true; xPrev = x; dxPrev = 0.0; return x; }
+            const double clampedDt = std::clamp(dt, 0.004, 0.08);
+            auto alpha = [](double t, double cutoff) {
+                const double tau = 1.0 / (2.0 * 3.14159265358979323846 * std::max(0.1, cutoff));
+                return 1.0 / (1.0 + tau / t);
+            };
+            const double dx = (x - xPrev) / clampedDt;
+            const double edx = dxPrev + alpha(clampedDt, dCutoff) * (dx - dxPrev);
+            dxPrev = edx;
+            const double cutoff = minCutoff + beta * std::abs(edx);
+            const double a = alpha(clampedDt, cutoff);
+            xPrev = xPrev + a * (x - xPrev);
+            return xPrev;
+        }
+    };
+    OneEuroAxis filterX_, filterY_, filterPressure_, filterTilt_;
+    qint64 filterLastMs_ = 0;
+    QPointF prevFilteredWorld_;
+    QPointF strokeVelWorldPerMs_;
+    bool hasPredictedTip_ = false;
+    StrokePoint predictedTip_;
+    QRect activeStrokePrevDirtyRect_;
+
+    mutable QPixmap staticSceneCache_;
+    mutable int cachedSceneItems_ = -1;
+    mutable QPointF cachedSceneOffset_;
+    mutable double cachedSceneZoom_ = 0.0;
+    mutable QColor cachedSceneBg_;
+    mutable QString cachedScenePat_;
+    mutable QString cachedSceneLayout_;
+    mutable int cachedScenePages_ = -1;
+
+    mutable QPixmap motionCache_;
+    mutable QPointF motionCacheOffset_;
+    mutable double motionCacheZoom_ = 0.0;
+    mutable int motionCacheItems_ = -1;
+    mutable QColor motionCacheBg_;
+    mutable QString motionCachePat_;
+    mutable QString motionCacheLayout_;
+    mutable int motionCachePages_ = -1;
+    bool motionActive_ = false;
+    QTimer motionSettleTimer_;
+    qint64 lastZoomEventMs_ = -1000;
     QSet<QString> erasePendingIds_;
     bool eraseInProgress_ = false;
     bool eraseUndoPushed_ = false;
@@ -278,6 +385,12 @@ private:
     QVector<ResizeTarget> resizeStartItems_;
     bool resizeUndoPushed_ = false;
 
+    bool spacingActive_ = false;
+    double spacerAnchorY_ = 0.0;
+    double spacerDeltaY_ = 0.0;
+    bool spacerUndoPushed_ = false;
+    QVector<ResizeTarget> spacerDragTargets_;
+
     QTextEdit* inlineEditor_ = nullptr;
     std::shared_ptr<BoardItem> editingItem_;
     bool editingIsNew_ = false;
@@ -286,7 +399,14 @@ private:
     QByteArray pdfBytes_;
     std::unique_ptr<QPdfDocument> pdfDoc_;
     std::unique_ptr<QBuffer> pdfDocBuffer_;
+    mutable std::unique_ptr<QPdfLinkModel> linkModel_;
     mutable QCache<QString, QImage> pdfTileCache_;
+    QHash<int, QList<QRectF>> pdfSearchMatches_;
+    int activeSearchPdfPage_ = -1;
+    QRectF activeSearchRect_;
+    bool linkHovered_ = false;
+    QPdfLink pendingLinkPress_;
+    QPointF pendingLinkScreenPos_;
 
     static constexpr double kSpatialCell = 512.0;
     mutable QHash<quint64, QVector<int>> spatialGrid_;
@@ -313,6 +433,25 @@ private:
     QTimer snapTimer_;
     QPointF snapAnchorScreen_;
     double rainbowHue_ = 0.0;
+
+    QVariantAnimation* camAnim_ = nullptr;
+    QPointF camAnimStartOffset_;
+    QPointF camAnimTargetOffset_;
+    double camAnimStartInset_ = 0.0;
+    double camAnimTargetInset_ = 0.0;
+    bool camAnimLockPageIdx_ = false;
+    QVariantAnimation* wheelAnim_ = nullptr;
+    QPointF wheelAnimLastOffset_;
+    QPointF wheelAnimTargetOffset_;
+    bool gestureActive_ = false;
+    bool twoFingerTouchActive_ = false;
+    QPointF prevTouchMid_;
+    double prevTouchSpan_ = 0.0;
+
+    void smoothPanToOffset(const QPointF& targetOffset, int durationMs = 200,
+                           double* targetInsetOverride = nullptr, bool lockPageIdx = false);
+    double currentPdfWorldCenterX() const;
+    double currentPdfWorldHalfWidth() const;
 };
 
 }  // namespace slate

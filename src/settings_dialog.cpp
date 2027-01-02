@@ -1,7 +1,7 @@
 #include "settings_dialog.h"
+#include "color_picker.h"
 
 #include <QCheckBox>
-#include <QColorDialog>
 #include <QComboBox>
 #include <QFormLayout>
 #include <QFrame>
@@ -14,10 +14,29 @@
 #include <QSlider>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStandardItemModel>
 #include <QVBoxLayout>
 #include <algorithm>
 
 namespace slate {
+
+namespace {
+
+QString oppositeEdge(const QString& edge) {
+    if (edge == "top") return QStringLiteral("bottom");
+    if (edge == "bottom") return QStringLiteral("top");
+    if (edge == "left") return QStringLiteral("right");
+    return QStringLiteral("left");
+}
+
+QString edgeDisplayLabel(const QString& key) {
+    if (key == "top") return QStringLiteral("Top Edge");
+    if (key == "bottom") return QStringLiteral("Bottom Edge");
+    if (key == "left") return QStringLiteral("Left Edge");
+    return QStringLiteral("Right Edge");
+}
+
+}  // namespace
 
 SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePalette& theme, QWidget* parent)
     : SlateSettingsDialog(prefs, theme, detectGraphicsTablet(), parent) {}
@@ -30,40 +49,54 @@ SlateSettingsDialog::SlateSettingsDialog(const QVariantMap& prefs, const ThemePa
 
 void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
     setWindowTitle("Slate Settings");
-    resize(840, 620);
+    resize(880, 640);
     setMinimumSize(780, 560);
 
-    const QString bg = theme_.isDark ? "#181A22" : "#FFFFFF";
-    const QString sideBg = theme_.isDark ? "#12141B" : "#F1F5F9";
-    const QString fieldBg = theme_.isDark ? "#222530" : "#F8FAFC";
-    const QString border = theme_.isDark ? "#323646" : "#CBD5E1";
+    const QString bg = theme_.isDark ? "#161820" : "#F8FAFC";
+    const QString sideBg = theme_.isDark ? "#111319" : "#F1F5F9";
+    const QString cardBg = theme_.isDark ? "#1D202B" : "#FFFFFF";
+    const QString fieldBg = theme_.isDark ? "#252936" : "#F8FAFC";
+    const QString border = theme_.isDark ? "#2F3445" : "#E2E8F0";
+    const QString fieldBorder = theme_.isDark ? "#383E52" : "#CBD5E1";
     const QString fg = theme_.text.name();
     const QString muted = theme_.textMuted.name();
     const QString acc = theme_.accent.name();
 
+    const QString sbTrack = theme_.isDark ? "#1C1F2B" : "#E2E8F0";
+    const QString sbHandle = theme_.isDark ? "#4B5368" : "#94A3B8";
+    const QString sbHover = theme_.isDark ? "#646F8A" : "#64748B";
+
     setStyleSheet(QString(
         "QDialog { background: %1; color: %2; }"
         "QLabel { color: %2; font-size: 13px; background: transparent; }"
-        "QComboBox { background: %3; color: %2; border: 1px solid %4; border-radius: 7px; padding: 6px 10px; min-height: 22px; min-width: 185px; font-size: 13px; }"
+        "QFrame#settingsCard { background: %8; border: 1px solid %9; border-radius: 12px; }"
+        "QComboBox { background: %3; color: %2; border: 1px solid %4; border-radius: 7px; padding: 6px 10px; min-height: 22px; min-width: 195px; font-size: 13px; }"
         "QComboBox:hover, QComboBox:focus { border-color: %6; }"
         "QComboBox::drop-down { border: none; width: 22px; }"
         "QComboBox QAbstractItemView { background: %3; color: %2; border: 1px solid %4; selection-background-color: %6; selection-color: #FFFFFF; outline: none; }"
+        "QSpinBox { background: %3; color: %2; border: 1px solid %4; border-radius: 7px; padding: 5px 8px; font-size: 13px; }"
         "QListWidget { background: %5; border: none; padding: 8px; outline: none; font-size: 13px; }"
-        "QListWidget::item { color: %7; padding: 11px 14px; border-radius: 9px; margin-bottom: 4px; }"
+        "QListWidget::item { color: %7; padding: 10px 14px; border-radius: 9px; margin-bottom: 4px; }"
         "QListWidget::item:selected { background: %6; color: #FFFFFF; font-weight: 600; }"
         "QListWidget::item:hover:!selected { background: %3; color: %2; }"
         "QPushButton { background: %3; color: %2; border: 1px solid %4; border-radius: 7px; padding: 7px 14px; font-size: 13px; min-height: 20px; }"
         "QPushButton:hover { border-color: %6; }"
-        "QCheckBox { color: %2; spacing: 9px; font-size: 13px; }"
+        "QCheckBox { color: %2; spacing: 9px; font-size: 13px; background: transparent; }"
         "QCheckBox::indicator { width: 17px; height: 17px; border-radius: 4px; border: 1px solid %4; background: %3; }"
         "QCheckBox::indicator:checked { background: %6; border-color: %6; }"
         "QCheckBox:disabled { color: %7; }"
-        "QComboBox:disabled { color: %7; background: %1; border-color: %4; }"
+        "QComboBox:disabled { color: %7; background: %1; border-color: %9; }"
         "QLabel:disabled { color: %7; }"
         "QSlider::groove:horizontal { height: 5px; background: %4; border-radius: 2px; }"
         "QSlider::handle:horizontal { width: 16px; height: 16px; margin: -6px 0; border-radius: 8px; background: %6; }"
         "QSlider::sub-page:horizontal { background: %6; border-radius: 2px; }"
-    ).arg(bg, fg, fieldBg, border, sideBg, acc, muted));
+        "QScrollBar:vertical { width: 8px; background: %10; border: none; border-radius: 4px; margin: 2px 0; }"
+        "QScrollBar::handle:vertical { background: %11; border: none; border-radius: 4px; min-height: 30px; }"
+        "QScrollBar::handle:vertical:hover { background: %12; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { width: 0px; height: 0px; border: none; background: transparent; }"
+        "QScrollBar::up-arrow:vertical, QScrollBar::down-arrow:vertical { width: 0px; height: 0px; image: none; border: none; }"
+        "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"
+    ).arg(bg, fg, fieldBg, fieldBorder, sideBg, acc, muted, cardBg, border, sbTrack, sbHandle, sbHover));
 
     auto* root = new QHBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
@@ -71,7 +104,7 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
 
     // Sidebar
     auto* navWrap = new QWidget(this);
-    navWrap->setFixedWidth(200);
+    navWrap->setFixedWidth(212);
     navWrap->setStyleSheet(QString("background: %1; border-right: 1px solid %2;").arg(sideBg, border));
     auto* navLay = new QVBoxLayout(navWrap);
     navLay->setContentsMargins(12, 22, 12, 16);
@@ -81,7 +114,7 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
 
     auto* nav = new QListWidget(navWrap);
     nav->setStyleSheet("border: none;");
-    nav->addItems({"Appearance", "Defaults", "Drawing & Tools", "Tool Palettes", "Tablet & Pen"});
+    nav->addItems({"Canvas & Defaults", "Workspace & Theme", "Writing & Tools", "Color Palettes", "Tablet & Pen"});
     nav->setCurrentRow(0);
     navLay->addWidget(nav, 1);
 
@@ -92,7 +125,7 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
 
     // Content area
     auto* right = new QVBoxLayout();
-    right->setContentsMargins(30, 26, 30, 22);
+    right->setContentsMargins(26, 22, 26, 18);
     right->setSpacing(14);
     auto* stack = new QStackedWidget(this);
 
@@ -101,36 +134,49 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
         t->setStyleSheet("font-size: 20px; font-weight: 700;");
         auto* s = new QLabel(sub);
         s->setWordWrap(true);
-        s->setStyleSheet(QString("color: %1; margin-bottom: 6px;").arg(muted));
+        s->setStyleSheet(QString("color: %1; margin-bottom: 4px;").arg(muted));
         target->addWidget(t);
         target->addWidget(s);
     };
 
-    auto makeSection = [&](const QString& title, QVBoxLayout* parentLay) -> QVBoxLayout* {
-        auto* cl = new QVBoxLayout();
-        cl->setContentsMargins(0, 4, 0, 8);
+    auto makeCard = [&](const QString& title, const QString& desc, QVBoxLayout* parentLay) -> QVBoxLayout* {
+        auto* card = new QFrame();
+        card->setObjectName("settingsCard");
+        auto* cl = new QVBoxLayout(card);
+        cl->setContentsMargins(16, 14, 16, 14);
         cl->setSpacing(10);
         if (!title.isEmpty()) {
-            auto* lbl = new QLabel(title);
-            lbl->setStyleSheet(QString("font-size: 12px; font-weight: 700; color: %1; padding-bottom: 2px;").arg(muted));
+            auto* lbl = new QLabel(title, card);
+            lbl->setStyleSheet("font-size: 13px; font-weight: 700;");
             cl->addWidget(lbl);
         }
-        parentLay->addLayout(cl);
+        if (!desc.isEmpty()) {
+            auto* dl = new QLabel(desc, card);
+            dl->setWordWrap(true);
+            dl->setStyleSheet(QString("font-size: 11px; color: %1; margin-top: -4px;").arg(muted));
+            cl->addWidget(dl);
+        }
+        parentLay->addWidget(card);
         return cl;
     };
 
-    // --- Page 1: App Defaults ---
+    auto newForm = []() {
+        auto* f = new QFormLayout();
+        f->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        f->setHorizontalSpacing(22);
+        f->setVerticalSpacing(11);
+        return f;
+    };
+
+    // --- Page 0: Canvas & Defaults ---
     auto* docPage = new QWidget();
     auto* docLay = new QVBoxLayout(docPage);
     docLay->setContentsMargins(0, 0, 0, 0);
     docLay->setSpacing(12);
-    makeHeader("App Defaults", "Default canvas, page, background, and behavior preferences for Slate.", docLay);
+    makeHeader("Canvas & Defaults", "Default board layout, page size, paper background, and saving preferences.", docLay);
 
-    auto* docSec1 = makeSection("Canvas & Page", docLay);
-    auto* docForm = new QFormLayout();
-    docForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    docForm->setHorizontalSpacing(22);
-    docForm->setVerticalSpacing(12);
+    auto* docCard1 = makeCard("New Board Layout", "Applies when opening Slate or creating a blank board.", docLay);
+    auto* docForm = newForm();
 
     auto* layoutCombo = new QComboBox();
     layoutCombo->addItem("Infinite Canvas", "infinite");
@@ -190,16 +236,14 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
     orientCombo->addItem("Landscape", "landscape");
     orientCombo->setCurrentIndex(prefs_.value("default_orientation", "portrait").toString() == "landscape" ? 1 : 0);
     docForm->addRow("Orientation", orientCombo);
+    docCard1->addLayout(docForm);
 
-    auto* patCombo = new QComboBox();
-    int patIdx = 0;
-    const QString curPat = prefs_.value("default_pattern", "dots").toString();
-    for (int i = 0; i < backgroundPatterns().size(); ++i) {
-        patCombo->addItem(backgroundPatterns()[i].second, backgroundPatterns()[i].first);
-        if (backgroundPatterns()[i].first == curPat) patIdx = i;
-    }
-    patCombo->setCurrentIndex(patIdx);
-    docForm->addRow("Default Pattern", patCombo);
+    auto* bordersCheck = new QCheckBox("Show page borders in Fixed / Continuous modes");
+    bordersCheck->setChecked(prefs_.value("show_page_borders", true).toBool());
+    docCard1->addWidget(bordersCheck);
+
+    auto* paperCard = makeCard("Paper Color & Pattern", "Separate paper defaults per Dark/Light theme and optional grid styling.", docLay);
+    auto* paperForm = newForm();
 
     auto* chosenBgDark = new QString(prefs_.value("default_bg_color_dark", darkTheme().defaultCanvasBg.name()).toString());
     auto* chosenBgLight = new QString(prefs_.value("default_bg_color_light", lightTheme().defaultCanvasBg.name()).toString());
@@ -213,14 +257,14 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
             const QString offRing = theme_.isDark ? "rgba(255,255,255,80)" : "rgba(15,23,42,75)";
             for (const auto& pair : *btns) {
                 const bool sel = pair.first.compare(*target, Qt::CaseInsensitive) == 0;
-                pair.second->setStyleSheet(QString("QPushButton { background: %1; border-radius: 14px; border: %2px solid %3; min-height: 0; padding: 0; }")
+                pair.second->setStyleSheet(QString("QPushButton { background: %1; border-radius: 13px; border: %2px solid %3; min-height: 0; padding: 0; }")
                                                .arg(pair.first, sel ? "2" : "1", sel ? theme_.accent.name() : offRing));
             }
         };
         for (const auto& pair : presets) {
             auto* btn = new QPushButton();
             btn->setObjectName(objPrefix + "_" + pair.second.mid(1).toLower());
-            btn->setFixedSize(28, 28);
+            btn->setFixedSize(26, 26);
             btn->setToolTip(pair.first);
             btn->setCursor(Qt::PointingHandCursor);
             btns->append({pair.second, btn});
@@ -234,7 +278,7 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
         auto* customBtn = new QPushButton("Custom...");
         customBtn->setObjectName(objPrefix + "_custom");
         connect(customBtn, &QPushButton::clicked, this, [this, label, target, refresh]() {
-            const QColor c = QColorDialog::getColor(QColor(*target), this, "Pick " + label);
+            const QColor c = SlateColorPickerDialog::getColor(QColor(*target), theme_, this, "Pick " + label);
             if (c.isValid()) {
                 *target = c.name();
                 refresh();
@@ -242,10 +286,84 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
         });
         row->addWidget(customBtn);
         row->addStretch();
-        docForm->addRow(label, row);
+        paperForm->addRow(label, row);
     };
     makeBgRow("Dark Background", bgPresetsDark(), chosenBgDark, bgDarkBtns, "defaultBgDark");
     makeBgRow("Light Background", bgPresetsLight(), chosenBgLight, bgLightBtns, "defaultBgLight");
+
+    auto* patCombo = new QComboBox();
+    int patIdx = 0;
+    const QString curPat = prefs_.value("default_pattern", "dots").toString();
+    for (int i = 0; i < backgroundPatterns().size(); ++i) {
+        patCombo->addItem(backgroundPatterns()[i].second, backgroundPatterns()[i].first);
+        if (backgroundPatterns()[i].first == curPat) patIdx = i;
+    }
+    patCombo->setCurrentIndex(patIdx);
+    paperForm->addRow("Default Pattern", patCombo);
+
+    auto* chosenPatColor = new QString(prefs_.value("default_pattern_color", QString()).toString());
+    auto* patColorBtns = new QVector<std::pair<QString, QPushButton*>>();
+    auto* patColWrap = new QWidget();
+    QPushButton* patAutoBtn = nullptr;
+    {
+        auto* patColRow = new QHBoxLayout(patColWrap);
+        patColRow->setContentsMargins(0, 0, 0, 0);
+        patColRow->setSpacing(7);
+        patAutoBtn = new QPushButton("Auto");
+        patAutoBtn->setObjectName("defaultPatternColor_auto");
+        patAutoBtn->setCursor(Qt::PointingHandCursor);
+        patAutoBtn->setFixedHeight(26);
+        patColRow->addWidget(patAutoBtn);
+
+        for (const auto& pair : patternColorPresets()) {
+            auto* btn = new QPushButton();
+            btn->setObjectName("defaultPatternColor_" + pair.second.mid(1).toLower());
+            btn->setFixedSize(24, 24);
+            btn->setToolTip(pair.first);
+            btn->setCursor(Qt::PointingHandCursor);
+            patColorBtns->append({pair.second, btn});
+            patColRow->addWidget(btn);
+        }
+        auto* custPatColBtn = new QPushButton("Custom...");
+        custPatColBtn->setObjectName("defaultPatternColor_custom");
+        patColRow->addWidget(custPatColBtn);
+        patColRow->addStretch();
+        paperForm->addRow("Pattern Color", patColWrap);
+
+        auto refreshPatCol = [patColorBtns, patAutoBtn, chosenPatColor, this]() {
+            const bool isAuto = chosenPatColor->isEmpty();
+            patAutoBtn->setStyleSheet(QString(
+                "QPushButton { background: %1; color: %2; border-radius: 7px; border: 1px solid %3; padding: 3px 10px; font-size: 12px; font-weight: 600; min-height: 0; }"
+            ).arg(isAuto ? theme_.accent.name() : (theme_.isDark ? "#252936" : "#F8FAFC"),
+                  isAuto ? "#FFFFFF" : theme_.text.name(),
+                  isAuto ? theme_.accent.name() : (theme_.isDark ? "#383E52" : "#CBD5E1")));
+            const QString offRing = theme_.isDark ? "rgba(255,255,255,80)" : "rgba(15,23,42,75)";
+            for (const auto& pair : *patColorBtns) {
+                const bool sel = !isAuto && pair.first.compare(*chosenPatColor, Qt::CaseInsensitive) == 0;
+                pair.second->setStyleSheet(QString("QPushButton { background: %1; border-radius: 12px; border: %2px solid %3; min-height: 0; padding: 0; }")
+                                               .arg(pair.first, sel ? "2" : "1", sel ? theme_.accent.name() : offRing));
+            }
+        };
+        connect(patAutoBtn, &QPushButton::clicked, this, [chosenPatColor, refreshPatCol]() {
+            *chosenPatColor = QString();
+            refreshPatCol();
+        });
+        for (const auto& pair : *patColorBtns) {
+            connect(pair.second, &QPushButton::clicked, this, [chosenPatColor, pHex = pair.first, refreshPatCol]() {
+                *chosenPatColor = pHex;
+                refreshPatCol();
+            });
+        }
+        connect(custPatColBtn, &QPushButton::clicked, this, [this, chosenPatColor, refreshPatCol]() {
+            const QColor init = chosenPatColor->isEmpty() ? QColor("#64748B") : QColor(*chosenPatColor);
+            const QColor c = SlateColorPickerDialog::getColor(init, theme_, this, "Pick Default Pattern Color");
+            if (c.isValid()) {
+                *chosenPatColor = c.name();
+                refreshPatCol();
+            }
+        });
+        refreshPatCol();
+    }
 
     auto* spacingLbl = new QLabel(QString("Grid Spacing (%1 px)").arg(prefs_.value("default_grid_spacing", 32).toInt()));
     auto* spacingSlider = new QSlider(Qt::Horizontal);
@@ -255,7 +373,7 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
     connect(spacingSlider, &QSlider::valueChanged, this, [spacingLbl](int v) {
         spacingLbl->setText(QString("Grid Spacing (%1 px)").arg(v));
     });
-    docForm->addRow(spacingLbl, spacingSlider);
+    paperForm->addRow(spacingLbl, spacingSlider);
 
     const int opVal = qRound(prefs_.value("default_grid_opacity", 0.22).toDouble() * 100.0);
     auto* opLbl = new QLabel(QString("Grid Opacity (%1%)").arg(opVal));
@@ -266,31 +384,239 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
     connect(opSlider, &QSlider::valueChanged, this, [opLbl](int v) {
         opLbl->setText(QString("Grid Opacity (%1%)").arg(v));
     });
-    docForm->addRow(opLbl, opSlider);
+    paperForm->addRow(opLbl, opSlider);
 
-    auto* bordersCheck = new QCheckBox("Show page borders in Fixed / Continuous modes");
-    bordersCheck->setChecked(prefs_.value("show_page_borders", true).toBool());
+    auto syncPatternFields = [patCombo, paperForm, patColWrap, spacingLbl, spacingSlider, opLbl, opSlider]() {
+        const bool hasPat = (patCombo->currentData().toString() != "none");
+        patColWrap->setVisible(hasPat);
+        if (auto* l = paperForm->labelForField(patColWrap)) l->setVisible(hasPat);
+        spacingLbl->setVisible(hasPat);
+        spacingSlider->setVisible(hasPat);
+        opLbl->setVisible(hasPat);
+        opSlider->setVisible(hasPat);
+    };
+    syncPatternFields();
+    connect(patCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [syncPatternFields](int) {
+        syncPatternFields();
+    });
+    paperCard->addLayout(paperForm);
+
+    auto* docBehCard = makeCard("Saving & Navigation", "", docLay);
     auto* savePromptCheck = new QCheckBox("Prompt to save unsaved changes before closing");
     savePromptCheck->setChecked(prefs_.value("prompt_save_on_close", true).toBool());
-    docSec1->addLayout(docForm);
-    auto* docSec2 = makeSection("Behavior", docLay);
-    docSec2->addWidget(bordersCheck);
-    docSec2->addWidget(savePromptCheck);
+    auto* autoSaveCheck = new QCheckBox("Auto-save saved boards every 30 seconds and keep crash recovery");
+    autoSaveCheck->setObjectName("autoSaveCheck");
+    autoSaveCheck->setChecked(prefs_.value("auto_save", true).toBool());
+    auto* allowPdfPanCheck = new QCheckBox("Allow horizontal panning in PDF-Only, Continuous & Fixed modes");
+    allowPdfPanCheck->setObjectName("allowPdfOnlyPanXCheck");
+    allowPdfPanCheck->setChecked(prefs_.value("allow_pdf_only_pan_x", false).toBool());
+    auto* startMaxCheck = new QCheckBox("Open Slate maximized on launch");
+    startMaxCheck->setObjectName("startMaximizedCheck");
+    startMaxCheck->setChecked(prefs_.value("start_maximized", true).toBool());
+    docBehCard->addWidget(savePromptCheck);
+    docBehCard->addWidget(autoSaveCheck);
+    docBehCard->addWidget(allowPdfPanCheck);
+    docBehCard->addWidget(startMaxCheck);
     docLay->addStretch();
-    // Document added after Appearance below
 
-    // --- Page 1: Drawing & Tools ---
+    // --- Page 1: Workspace & Theme ---
+    auto* appPage = new QWidget();
+    auto* appLay = new QVBoxLayout(appPage);
+    appLay->setContentsMargins(0, 0, 0, 0);
+    appLay->setSpacing(12);
+    makeHeader("Workspace & Theme", "Customize theme, accent color, dock orientation, and floating HUD overlays.", appLay);
+
+    auto* themeCard = makeCard("Theme & Accent", "", appLay);
+    auto* appForm = newForm();
+
+    auto* themeCombo = new QComboBox();
+    themeCombo->addItem("Dark", "dark");
+    themeCombo->addItem("Light", "light");
+    themeCombo->setCurrentIndex(prefs_.value("theme", "dark").toString() == "light" ? 1 : 0);
+    appForm->addRow("Theme", themeCombo);
+
+    auto* accentRow = new QHBoxLayout();
+    accentRow->setSpacing(8);
+    auto* chosenAccent = new QString(prefs_.value("accent_color", "#3B82F6").toString());
+    auto* accentBtns = new QVector<std::pair<QString, QPushButton*>>();
+    auto refreshAccentBtns = [accentBtns, chosenAccent]() {
+        for (const auto& pair : *accentBtns) {
+            const bool sel = pair.first.compare(*chosenAccent, Qt::CaseInsensitive) == 0;
+            pair.second->setStyleSheet(QString("background: %1; border-radius: 14px; border: %2px solid %3; min-height: 0; padding: 0;")
+                                           .arg(pair.first, sel ? "3" : "1", sel ? "#FFFFFF" : "rgba(128,128,128,80)"));
+        }
+    };
+    for (const auto& pair : accentPresets()) {
+        auto* btn = new QPushButton();
+        btn->setFixedSize(28, 28);
+        btn->setToolTip(pair.first);
+        btn->setCursor(Qt::PointingHandCursor);
+        accentBtns->append({pair.second, btn});
+        connect(btn, &QPushButton::clicked, this, [chosenAccent, hex = pair.second, refreshAccentBtns]() {
+            *chosenAccent = hex;
+            refreshAccentBtns();
+        });
+        accentRow->addWidget(btn);
+    }
+    refreshAccentBtns();
+    auto* customAcc = new QPushButton("Custom...");
+    connect(customAcc, &QPushButton::clicked, this, [this, chosenAccent, refreshAccentBtns]() {
+        const QColor c = SlateColorPickerDialog::getColor(QColor(*chosenAccent), theme_, this, "Pick Accent Color");
+        if (c.isValid()) {
+            *chosenAccent = c.name();
+            refreshAccentBtns();
+        }
+    });
+    accentRow->addWidget(customAcc);
+    accentRow->addStretch();
+    appForm->addRow("Accent Color", accentRow);
+
+    auto* cursorCombo = new QComboBox();
+    cursorCombo->addItem("Plus / Crosshair", "crosshair");
+    cursorCombo->addItem("Minimal Dot", "dot");
+    cursorCombo->addItem("Ink Ring", "ring");
+    cursorCombo->addItem("System Arrow", "system");
+    const QString curCursor = prefs_.value("cursor_style", "crosshair").toString();
+    cursorCombo->setCurrentIndex(std::max(0, cursorCombo->findData(curCursor)));
+    appForm->addRow("Pen Cursor", cursorCombo);
+    themeCard->addLayout(appForm);
+
+    auto* dockCard = makeCard("Toolbars & Layout", "Place the Main Toolbar on any edge, or pin a slim Tool Settings bar separately.", appLay);
+    auto* dockForm = newForm();
+
+    auto* dockPos = new QComboBox();
+    dockPos->setObjectName("mainToolbarPosCombo");
+    dockPos->addItem("Top Edge", "top");
+    dockPos->addItem("Bottom Edge", "bottom");
+    dockPos->addItem("Left Edge", "left");
+    dockPos->addItem("Right Edge", "right");
+    const QString initDockPos = prefs_.value("toolbar_pos", "top").toString();
+    dockPos->setCurrentIndex(std::max(0, dockPos->findData(initDockPos)));
+    dockForm->addRow("Main Toolbar Position", dockPos);
+
+    auto* propsModeCombo = new QComboBox();
+    propsModeCombo->setObjectName("toolPropsModeCombo");
+    propsModeCombo->addItem("Popover when clicking active tool", "drawer");
+    propsModeCombo->addItem("Always visible bar (separate edge)", "pinned");
+    const QString initPropsMode = prefs_.value("tool_props_mode", "drawer").toString();
+    propsModeCombo->setCurrentIndex(initPropsMode == "pinned" ? 1 : 0);
+    dockForm->addRow("Tool Settings Display", propsModeCombo);
+
+    auto* propsPosCombo = new QComboBox();
+    propsPosCombo->setObjectName("toolPropsPosCombo");
+    propsPosCombo->addItem("Top Edge", "top");
+    propsPosCombo->addItem("Bottom Edge", "bottom");
+    propsPosCombo->addItem("Left Edge", "left");
+    propsPosCombo->addItem("Right Edge", "right");
+    QString initPropsPos = prefs_.value("tool_props_pos", oppositeEdge(initDockPos)).toString();
+    if (initPropsPos == dockPos->currentData().toString()) initPropsPos = oppositeEdge(initDockPos);
+    propsPosCombo->setCurrentIndex(std::max(0, propsPosCombo->findData(initPropsPos)));
+    dockForm->addRow("Tool Settings Position", propsPosCombo);
+
+    auto syncDockConflict = [dockPos, propsModeCombo, propsPosCombo, dockForm]() {
+        const bool isPinned = (propsModeCombo->currentData().toString() == "pinned");
+        propsPosCombo->setVisible(isPinned);
+        if (auto* lbl = dockForm->labelForField(propsPosCombo)) lbl->setVisible(isPinned);
+
+        const QString mainEdge = dockPos->currentData().toString();
+        if (propsPosCombo->currentData().toString() == mainEdge) {
+            const QString alt = oppositeEdge(mainEdge);
+            const int altIdx = propsPosCombo->findData(alt);
+            if (altIdx >= 0) {
+                QSignalBlocker blocker(propsPosCombo);
+                propsPosCombo->setCurrentIndex(altIdx);
+            }
+        }
+        if (auto* model = qobject_cast<QStandardItemModel*>(propsPosCombo->model())) {
+            for (int i = 0; i < propsPosCombo->count(); ++i) {
+                const QString key = propsPosCombo->itemData(i).toString();
+                const bool conflict = (key == mainEdge);
+                if (QStandardItem* it = model->item(i)) {
+                    it->setEnabled(!conflict);
+                    it->setText(conflict ? QString("%1 (Main Toolbar)").arg(edgeDisplayLabel(key)) : edgeDisplayLabel(key));
+                }
+            }
+        }
+    };
+    syncDockConflict();
+    connect(dockPos, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [syncDockConflict](int) {
+        syncDockConflict();
+    });
+    connect(propsModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [syncDockConflict](int) {
+        syncDockConflict();
+    });
+    connect(propsPosCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [syncDockConflict](int) {
+        syncDockConflict();
+    });
+    dockCard->addLayout(dockForm);
+
+    auto* hudCard = makeCard("HUD Overlays", "", appLay);
+    auto* showZoom = new QCheckBox("Show floating zoom controls");
+    showZoom->setChecked(prefs_.value("show_zoom", true).toBool());
+    auto* showScroll = new QCheckBox("Show vertical scrollbar on paged / PDF boards");
+    showScroll->setChecked(prefs_.value("show_scrollbar", true).toBool());
+    auto* showFavBar = new QCheckBox("Show quick favorite pen slots bar");
+    showFavBar->setObjectName("showFavoritesCheck");
+    showFavBar->setChecked(prefs_.value("show_favorites_bar", true).toBool());
+    hudCard->addWidget(showZoom);
+    hudCard->addWidget(showScroll);
+    hudCard->addWidget(showFavBar);
+    appLay->addStretch();
+
+    // --- Page 2: Writing & Tools ---
     auto* drawPage = new QWidget();
     auto* drawLay = new QVBoxLayout(drawPage);
     drawLay->setContentsMargins(0, 0, 0, 0);
     drawLay->setSpacing(12);
-    makeHeader("Drawing & Tools", "Tune ink smoothing, stylus pressure, eraser behavior, and laser fade timing.", drawLay);
+    makeHeader("Writing & Tools", "Tune ink smoothing, stylus response curves, default stroke widths, and smart assists.", drawLay);
 
-    auto* drawSec1 = makeSection("Stroke & Tool Sizes", drawLay);
-    auto* drawForm = new QFormLayout();
-    drawForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    drawForm->setHorizontalSpacing(22);
-    drawForm->setVerticalSpacing(12);
+    auto* inkCard = makeCard("Ink Feel & Stylus Response", "Controls real-time curve smoothing, stabilization, and nib latency prediction.", drawLay);
+    auto* inkForm = newForm();
+
+    const int defStab = std::clamp(prefs_.value("stroke_stabilizer", 45).toInt(), 0, 100);
+    auto* stabLbl = new QLabel(QString("Stroke Stabilizer (%1%)").arg(defStab));
+    auto* stabSlider = new QSlider(Qt::Horizontal);
+    stabSlider->setObjectName("strokeStabilizerSlider");
+    stabSlider->setMinimumWidth(240);
+    stabSlider->setRange(0, 100);
+    stabSlider->setSingleStep(5);
+    stabSlider->setValue(defStab);
+    connect(stabSlider, &QSlider::valueChanged, this, [stabLbl](int v) {
+        stabLbl->setText(QString("Stroke Stabilizer (%1%)").arg(v));
+    });
+    inkForm->addRow(stabLbl, stabSlider);
+
+    auto* pressureCurveCombo = new QComboBox();
+    pressureCurveCombo->setObjectName("pressureCurveCombo");
+    pressureCurveCombo->addItem("Soft (light touch thickens faster)", 0.72);
+    pressureCurveCombo->addItem("Balanced (natural response)", 1.0);
+    pressureCurveCombo->addItem("Firm (controlled fine nib)", 1.35);
+    const double curGamma = prefs_.value("pressure_curve", 1.0).toDouble();
+    int pCurveIdx = 1;
+    if (curGamma < 0.85) pCurveIdx = 0;
+    else if (curGamma > 1.15) pCurveIdx = 2;
+    pressureCurveCombo->setCurrentIndex(pCurveIdx);
+    inkForm->addRow("Pressure Feel", pressureCurveCombo);
+    inkCard->addLayout(inkForm);
+
+    auto* pressureCheck = new QCheckBox("Enable stylus pressure sensitivity");
+    pressureCheck->setObjectName("pressureSensitivityCheck");
+    pressureCheck->setChecked(prefs_.value("pressure_sensitivity", true).toBool());
+    auto* tiltCheck = new QCheckBox("Enable stylus tilt sensitivity (widens stroke up to 60°)");
+    tiltCheck->setObjectName("tiltSensitivityCheck");
+    tiltCheck->setChecked(prefs_.value("tilt_sensitivity", true).toBool());
+    auto* smoothCheck = new QCheckBox("Smooth handwriting curves (Catmull-Rom cubic Bézier)");
+    smoothCheck->setChecked(prefs_.value("smooth_ink", true).toBool());
+    auto* predCheck = new QCheckBox("Predictive ink tip (reduces nib latency during fast writing)");
+    predCheck->setObjectName("inkPredictionCheck");
+    predCheck->setChecked(prefs_.value("ink_prediction", true).toBool());
+    inkCard->addWidget(pressureCheck);
+    inkCard->addWidget(tiltCheck);
+    inkCard->addWidget(smoothCheck);
+    inkCard->addWidget(predCheck);
+
+    auto* toolsCard = makeCard("Default Sizes & Smart Assists", "", drawLay);
+    auto* drawForm = newForm();
 
     const int defPenW = prefs_.value("default_pen_width", 4).toInt();
     auto* penWLbl = new QLabel(QString("Default Pen Width (%1 px)").arg(defPenW));
@@ -343,29 +669,99 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
         laserLbl->setText(QString("Laser Fade Time (%1 ms)").arg(v));
     });
     drawForm->addRow(laserLbl, laserSlider);
+    toolsCard->addLayout(drawForm);
 
-    auto* pressureCheck = new QCheckBox("Enable stylus pressure sensitivity");
-    pressureCheck->setChecked(prefs_.value("pressure_sensitivity", true).toBool());
-    auto* smoothCheck = new QCheckBox("Smooth handwriting strokes (quadratic Bézier)");
-    smoothCheck->setChecked(prefs_.value("smooth_ink", true).toBool());
     auto* shapeSnapCheck = new QCheckBox("Draw-and-hold shape snapping (lines, rects, circles, triangles)");
     shapeSnapCheck->setChecked(prefs_.value("shape_snap", true).toBool());
+    auto* hlSnapCheck = new QCheckBox("Draw-and-hold straight-line highlighter snap");
+    hlSnapCheck->setObjectName("highlighterSnapCheck");
+    hlSnapCheck->setChecked(prefs_.value("highlighter_snap", true).toBool());
     auto* eraserPreviewCheck = new QCheckBox("Fade items smoothly while erasing (Total mode only)");
     eraserPreviewCheck->setChecked(prefs_.value("eraser_fade_preview", true).toBool());
     auto* autoSelectImgCheck = new QCheckBox("Switch to Select tool after inserting an image");
     autoSelectImgCheck->setChecked(prefs_.value("auto_select_image", true).toBool());
-
-    drawSec1->addLayout(drawForm);
-    auto* drawSec2 = makeSection("Smart Assists & Behavior", drawLay);
-    drawSec2->addWidget(pressureCheck);
-    drawSec2->addWidget(smoothCheck);
-    drawSec2->addWidget(shapeSnapCheck);
-    drawSec2->addWidget(eraserPreviewCheck);
-    drawSec2->addWidget(autoSelectImgCheck);
+    toolsCard->addWidget(shapeSnapCheck);
+    toolsCard->addWidget(hlSnapCheck);
+    toolsCard->addWidget(eraserPreviewCheck);
+    toolsCard->addWidget(autoSelectImgCheck);
     drawLay->addStretch();
-    // Drawing added after Document below
 
-    // --- Page 2: Tablet & Pen ---
+    // --- Page 3: Color Palettes ---
+    auto* palPage = new QWidget();
+    auto* palLay = new QVBoxLayout(palPage);
+    palLay->setContentsMargins(0, 0, 0, 0);
+    palLay->setSpacing(12);
+    makeHeader("Color Palettes", "Customize separate Pen palettes for Dark and Light mode, plus the Highlighter palette.", palLay);
+
+    auto toQSL = [](const QVector<QString>& vec) {
+        QStringList l;
+        for (const auto& s : vec) l << s;
+        return l;
+    };
+    const QStringList defaultPenDark = toQSL(penSwatchesDark());
+    const QStringList defaultPenLight = toQSL(penSwatchesLight());
+    const QStringList defaultHlList = toQSL(highlighterSwatches());
+
+    auto* penPaletteDark = new QStringList(prefs_.value("pen_palette_dark", defaultPenDark).toStringList());
+    if (penPaletteDark->size() != 8) *penPaletteDark = defaultPenDark;
+    auto* penPaletteLight = new QStringList(prefs_.value("pen_palette_light", defaultPenLight).toStringList());
+    if (penPaletteLight->size() != 8) *penPaletteLight = defaultPenLight;
+    auto* hlPalette = new QStringList(prefs_.value("highlighter_palette", defaultHlList).toStringList());
+    if (hlPalette->size() != 6) *hlPalette = defaultHlList;
+
+    auto makePaletteCard = [&](const QString& labelText, QStringList* listPtr, const QStringList& defaults, const QString& objPrefix) {
+        auto* cardLay = makeCard("", "", palLay);
+        auto* head = new QHBoxLayout();
+        auto* lbl = new QLabel(labelText);
+        lbl->setStyleSheet("font-size: 13px; font-weight: 700;");
+        auto* resetBtn = new QPushButton("Reset Defaults");
+        resetBtn->setStyleSheet(QString("padding: 4px 10px; font-size: 11px; color: %1; min-height: 0;").arg(muted));
+        head->addWidget(lbl);
+        head->addStretch();
+        head->addWidget(resetBtn);
+        cardLay->addLayout(head);
+
+        auto* grid = new QGridLayout();
+        grid->setSpacing(8);
+        auto* swatchBtns = new QVector<QPushButton*>();
+        auto refresh = [listPtr, swatchBtns]() {
+            for (int i = 0; i < swatchBtns->size(); ++i) {
+                const QString hex = (*listPtr)[i];
+                (*swatchBtns)[i]->setText(hex.toUpper());
+                (*swatchBtns)[i]->setStyleSheet(QString(
+                    "QPushButton { background: %1; color: %2; border: 2px solid rgba(128,128,128,70); border-radius: 9px; padding: 7px 6px; font-size: 11px; font-weight: 600; min-height: 32px; }"
+                    "QPushButton:hover { border-color: #FFFFFF; }"
+                ).arg(hex, QColor(hex).lightness() > 125 ? "#0F172A" : "#FFFFFF"));
+            }
+        };
+        for (int i = 0; i < listPtr->size(); ++i) {
+            auto* b = new QPushButton();
+            b->setObjectName(QString("%1_%2").arg(objPrefix).arg(i));
+            b->setCursor(Qt::PointingHandCursor);
+            swatchBtns->append(b);
+            connect(b, &QPushButton::clicked, this, [this, listPtr, i, refresh]() {
+                const QColor c = SlateColorPickerDialog::getColor(QColor((*listPtr)[i]), theme_, this, "Pick Palette Color");
+                if (c.isValid()) {
+                    (*listPtr)[i] = c.name().toUpper();
+                    refresh();
+                }
+            });
+            grid->addWidget(b, i / 4, i % 4);
+        }
+        connect(resetBtn, &QPushButton::clicked, this, [listPtr, defaults, refresh]() {
+            *listPtr = defaults;
+            refresh();
+        });
+        refresh();
+        cardLay->addLayout(grid);
+    };
+
+    makePaletteCard("Pen Palette — Dark Mode (8 swatches)", penPaletteDark, defaultPenDark, "penPalDark");
+    makePaletteCard("Pen Palette — Light Mode (8 swatches)", penPaletteLight, defaultPenLight, "penPalLight");
+    makePaletteCard("Highlighter Palette (6 swatches)", hlPalette, defaultHlList, "hlPal");
+    palLay->addStretch();
+
+    // --- Page 4: Tablet & Pen ---
     auto* tabPage = new QWidget();
     auto* tabLay = new QVBoxLayout(tabPage);
     tabLay->setContentsMargins(0, 0, 0, 0);
@@ -374,10 +770,10 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
 
     auto* statusCard = new QFrame();
     statusCard->setObjectName("tabletStatusCard");
-    statusCard->setStyleSheet(QString("QFrame#tabletStatusCard { background: %1; border: 1px solid %2; border-radius: 10px; }")
-                                  .arg(fieldBg, border));
+    statusCard->setStyleSheet(QString("QFrame#tabletStatusCard { background: %1; border: 1px solid %2; border-radius: 12px; }")
+                                  .arg(cardBg, border));
     auto* statusRow = new QHBoxLayout(statusCard);
-    statusRow->setContentsMargins(14, 10, 14, 10);
+    statusRow->setContentsMargins(16, 12, 16, 12);
     statusRow->setSpacing(10);
     auto* statusCol = new QVBoxLayout();
     statusCol->setSpacing(2);
@@ -391,7 +787,7 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
     statusCol->addWidget(tabSubLbl_);
     auto* refreshTabBtn = new QPushButton("Refresh");
     refreshTabBtn->setObjectName("tabletRefreshBtn");
-    refreshTabBtn->setFixedWidth(90);
+    refreshTabBtn->setFixedWidth(92);
     statusRow->addLayout(statusCol, 1);
     statusRow->addWidget(refreshTabBtn);
     tabLay->addWidget(statusCard);
@@ -449,183 +845,20 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
         populateTabletUi(detectGraphicsTablet());
     });
 
-    // Tablet page added last below
-
-    // --- Page 3: Appearance ---
-    auto* appPage = new QWidget();
-    auto* appLay = new QVBoxLayout(appPage);
-    appLay->setContentsMargins(0, 0, 0, 0);
-    appLay->setSpacing(12);
-    makeHeader("Appearance", "Customize theme, accent color, toolbar layout, and cursor style.", appLay);
-
-    auto* appSec1 = makeSection("Theme & Accent", appLay);
-    auto* appForm = new QFormLayout();
-    appForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    appForm->setHorizontalSpacing(22);
-    appForm->setVerticalSpacing(12);
-
-    auto* themeCombo = new QComboBox();
-    themeCombo->addItem("Dark", "dark");
-    themeCombo->addItem("Light", "light");
-    themeCombo->setCurrentIndex(prefs_.value("theme", "dark").toString() == "light" ? 1 : 0);
-    appForm->addRow("Theme", themeCombo);
-
-    auto* accentRow = new QHBoxLayout();
-    accentRow->setSpacing(8);
-    auto* chosenAccent = new QString(prefs_.value("accent_color", "#3B82F6").toString());
-    auto* accentBtns = new QVector<std::pair<QString, QPushButton*>>();
-    auto refreshAccentBtns = [accentBtns, chosenAccent]() {
-        for (const auto& pair : *accentBtns) {
-            const bool sel = pair.first.compare(*chosenAccent, Qt::CaseInsensitive) == 0;
-            pair.second->setStyleSheet(QString("background: %1; border-radius: 15px; border: %2px solid %3; min-height: 0; padding: 0;")
-                                           .arg(pair.first, sel ? "3" : "1", sel ? "#FFFFFF" : "rgba(128,128,128,80)"));
-        }
+    auto wrapScroll = [](QWidget* page, const QString& objName) {
+        page->setObjectName(objName);
+        if (auto* l = page->layout()) l->setContentsMargins(0, 2, 10, 6);
+        auto* sc = new QScrollArea();
+        sc->setWidgetResizable(true);
+        sc->setFrameShape(QFrame::NoFrame);
+        sc->setStyleSheet(QString("QScrollArea { background: transparent; border: none; } QWidget#%1 { background: transparent; }").arg(objName));
+        sc->setWidget(page);
+        return sc;
     };
-    for (const auto& pair : accentPresets()) {
-        auto* btn = new QPushButton();
-        btn->setFixedSize(30, 30);
-        btn->setToolTip(pair.first);
-        btn->setCursor(Qt::PointingHandCursor);
-        accentBtns->append({pair.second, btn});
-        connect(btn, &QPushButton::clicked, this, [chosenAccent, hex = pair.second, refreshAccentBtns]() {
-            *chosenAccent = hex;
-            refreshAccentBtns();
-        });
-        accentRow->addWidget(btn);
-    }
-    refreshAccentBtns();
-    auto* customAcc = new QPushButton("Custom...");
-    connect(customAcc, &QPushButton::clicked, this, [this, chosenAccent, refreshAccentBtns]() {
-        const QColor c = QColorDialog::getColor(QColor(*chosenAccent), this, "Pick Accent Color");
-        if (c.isValid()) {
-            *chosenAccent = c.name();
-            refreshAccentBtns();
-        }
-    });
-    accentRow->addWidget(customAcc);
-    accentRow->addStretch();
-    appForm->addRow("Accent Color", accentRow);
-
-    auto* dockPos = new QComboBox();
-    dockPos->addItem("Top", "top");
-    dockPos->addItem("Bottom", "bottom");
-    dockPos->setCurrentIndex(prefs_.value("toolbar_pos", "top").toString() == "bottom" ? 1 : 0);
-    appForm->addRow("Toolbar Position", dockPos);
-
-    auto* cursorCombo = new QComboBox();
-    cursorCombo->addItem("Plus / Crosshair", "crosshair");
-    cursorCombo->addItem("Minimal Dot", "dot");
-    cursorCombo->addItem("Ink Ring", "ring");
-    cursorCombo->addItem("System Arrow", "system");
-    const QString curCursor = prefs_.value("cursor_style", "crosshair").toString();
-    cursorCombo->setCurrentIndex(std::max(0, cursorCombo->findData(curCursor)));
-    appForm->addRow("Pen Cursor", cursorCombo);
-
-    auto* showZoom = new QCheckBox("Show floating zoom controls");
-    showZoom->setChecked(prefs_.value("show_zoom", true).toBool());
-    auto* showScroll = new QCheckBox("Show vertical scrollbar on paged / PDF boards");
-    showScroll->setChecked(prefs_.value("show_scrollbar", true).toBool());
-    appSec1->addLayout(appForm);
-    auto* appSec2 = makeSection("Workspace Controls", appLay);
-    appSec2->addWidget(showZoom);
-    appSec2->addWidget(showScroll);
-    appLay->addStretch();
-    // Stack order matches sidebar: Appearance, Defaults, Drawing & Tools, Tool Palettes, Tablet & Pen
-    stack->addWidget(appPage);
-    stack->addWidget(docPage);
-    stack->addWidget(drawPage);
-
-    // --- Page 3: Tool Palettes ---
-    auto* palPage = new QWidget();
-    auto* palOuterLay = new QVBoxLayout(palPage);
-    palOuterLay->setContentsMargins(0, 0, 0, 0);
-    palOuterLay->setSpacing(10);
-    makeHeader("Tool Palettes", "Customize separate Pen palettes for Dark and Light mode, plus the Highlighter palette.", palOuterLay);
-
-    auto* palScroll = new QScrollArea();
-    palScroll->setWidgetResizable(true);
-    palScroll->setFrameShape(QFrame::NoFrame);
-    palScroll->setStyleSheet("QScrollArea { background: transparent; border: none; } QWidget#palScrollBody { background: transparent; }");
-    auto* palBody = new QWidget();
-    palBody->setObjectName("palScrollBody");
-    auto* palLay = new QVBoxLayout(palBody);
-    palLay->setContentsMargins(0, 4, 8, 4);
-    palLay->setSpacing(14);
-
-    auto toQSL = [](const QVector<QString>& vec) {
-        QStringList l;
-        for (const auto& s : vec) l << s;
-        return l;
-    };
-    const QStringList defaultPenDark = toQSL(penSwatchesDark());
-    const QStringList defaultPenLight = toQSL(penSwatchesLight());
-    const QStringList defaultHlList = toQSL(highlighterSwatches());
-
-    auto* penPaletteDark = new QStringList(prefs_.value("pen_palette_dark", defaultPenDark).toStringList());
-    if (penPaletteDark->size() != 8) *penPaletteDark = defaultPenDark;
-    auto* penPaletteLight = new QStringList(prefs_.value("pen_palette_light", defaultPenLight).toStringList());
-    if (penPaletteLight->size() != 8) *penPaletteLight = defaultPenLight;
-    auto* hlPalette = new QStringList(prefs_.value("highlighter_palette", defaultHlList).toStringList());
-    if (hlPalette->size() != 6) *hlPalette = defaultHlList;
-
-    auto makePaletteEditor = [&](const QString& labelText, QStringList* listPtr, const QStringList& defaults, const QString& objPrefix) {
-        auto* box = new QVBoxLayout();
-        box->setSpacing(10);
-        auto* head = new QHBoxLayout();
-        auto* lbl = new QLabel(labelText);
-        lbl->setStyleSheet("font-size: 14px; font-weight: 700;");
-        auto* resetBtn = new QPushButton("Reset Defaults");
-        resetBtn->setStyleSheet(QString("padding: 4px 10px; font-size: 12px; color: %1;").arg(muted));
-        head->addWidget(lbl);
-        head->addStretch();
-        head->addWidget(resetBtn);
-        box->addLayout(head);
-
-        auto* grid = new QGridLayout();
-        grid->setSpacing(10);
-        auto* swatchBtns = new QVector<QPushButton*>();
-        auto refresh = [listPtr, swatchBtns]() {
-            for (int i = 0; i < swatchBtns->size(); ++i) {
-                const QString hex = (*listPtr)[i];
-                (*swatchBtns)[i]->setText(hex.toUpper());
-                (*swatchBtns)[i]->setStyleSheet(QString(
-                    "QPushButton { background: %1; color: %2; border: 2px solid rgba(128,128,128,70); border-radius: 10px; padding: 8px 6px; font-size: 11px; font-weight: 600; min-height: 36px; }"
-                    "QPushButton:hover { border-color: #FFFFFF; }"
-                ).arg(hex, QColor(hex).lightness() > 125 ? "#0F172A" : "#FFFFFF"));
-            }
-        };
-        for (int i = 0; i < listPtr->size(); ++i) {
-            auto* b = new QPushButton();
-            b->setObjectName(QString("%1_%2").arg(objPrefix).arg(i));
-            b->setCursor(Qt::PointingHandCursor);
-            swatchBtns->append(b);
-            connect(b, &QPushButton::clicked, this, [this, listPtr, i, refresh]() {
-                const QColor c = QColorDialog::getColor(QColor((*listPtr)[i]), this, "Pick Palette Color");
-                if (c.isValid()) {
-                    (*listPtr)[i] = c.name().toUpper();
-                    refresh();
-                }
-            });
-            grid->addWidget(b, i / 4, i % 4);
-        }
-        connect(resetBtn, &QPushButton::clicked, this, [listPtr, defaults, refresh]() {
-            *listPtr = defaults;
-            refresh();
-        });
-        refresh();
-        box->addLayout(grid);
-        return box;
-    };
-
-    palLay->addLayout(makePaletteEditor("Pen Palette — Dark Mode (8 swatches)", penPaletteDark, defaultPenDark, "penPalDark"));
-    palLay->addSpacing(8);
-    palLay->addLayout(makePaletteEditor("Pen Palette — Light Mode (8 swatches)", penPaletteLight, defaultPenLight, "penPalLight"));
-    palLay->addSpacing(8);
-    palLay->addLayout(makePaletteEditor("Highlighter Color Palette (6 swatches)", hlPalette, defaultHlList, "hlPal"));
-    palLay->addStretch();
-    palScroll->setWidget(palBody);
-    palOuterLay->addWidget(palScroll, 1);
-    stack->addWidget(palPage);
+    stack->addWidget(wrapScroll(docPage, "docPageBody"));
+    stack->addWidget(wrapScroll(appPage, "appPageBody"));
+    stack->addWidget(wrapScroll(drawPage, "drawPageBody"));
+    stack->addWidget(wrapScroll(palPage, "palPageBody"));
     stack->addWidget(tabPage);
 
     right->addWidget(stack, 1);
@@ -634,7 +867,7 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
     btnRow->addStretch();
     auto* cancelBtn = new QPushButton("Cancel");
     auto* applyBtn = new QPushButton("Apply");
-    applyBtn->setStyleSheet(QString("background: %1; color: #FFFFFF; border: none; font-weight: 600; padding: 8px 24px; border-radius: 8px;").arg(acc));
+    applyBtn->setStyleSheet(QString("background: %1; color: #FFFFFF; border: none; font-weight: 600;").arg(acc));
     btnRow->addWidget(cancelBtn);
     btnRow->addWidget(applyBtn);
     right->addLayout(btnRow);
@@ -642,29 +875,36 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
 
     connect(nav, &QListWidget::currentRowChanged, stack, &QStackedWidget::setCurrentIndex);
     connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
-    connect(applyBtn, &QPushButton::clicked, this, [=, this]() {
-        prefs_["default_mode"] = "board";
+    connect(applyBtn, &QPushButton::clicked, this, [=]() {
         prefs_["default_layout"] = layoutCombo->currentData().toString();
-        const QString pickedSize = sizeCombo->currentData().toString();
-        prefs_["default_page_size"] = (pickedSize == "Custom")
+        const QString chosenSz = sizeCombo->currentData().toString();
+        prefs_["default_page_size"] = (chosenSz == "Custom")
                                          ? QString("Custom:%1x%2").arg(defWSpin->value()).arg(defHSpin->value())
-                                         : pickedSize;
+                                         : chosenSz;
         prefs_["default_orientation"] = orientCombo->currentData().toString();
         prefs_["default_pattern"] = patCombo->currentData().toString();
         prefs_["default_grid_spacing"] = spacingSlider->value();
         prefs_["default_grid_opacity"] = opSlider->value() / 100.0;
         prefs_["default_bg_color_dark"] = *chosenBgDark;
         prefs_["default_bg_color_light"] = *chosenBgLight;
+        prefs_["default_pattern_color"] = *chosenPatColor;
         prefs_["show_page_borders"] = bordersCheck->isChecked();
         prefs_["prompt_save_on_close"] = savePromptCheck->isChecked();
+        prefs_["auto_save"] = autoSaveCheck->isChecked();
+        prefs_["allow_pdf_only_pan_x"] = allowPdfPanCheck->isChecked();
         prefs_["default_pen_width"] = penWSlider->value();
         prefs_["default_highlighter_width"] = hlWSlider->value();
         prefs_["default_eraser_radius"] = erSlider->value();
         prefs_["eraser_mode"] = eraserModeCombo->currentData().toString();
         prefs_["laser_fade_ms"] = laserSlider->value();
         prefs_["pressure_sensitivity"] = pressureCheck->isChecked();
+        prefs_["tilt_sensitivity"] = tiltCheck->isChecked();
         prefs_["smooth_ink"] = smoothCheck->isChecked();
+        prefs_["stroke_stabilizer"] = stabSlider->value();
+        prefs_["pressure_curve"] = pressureCurveCombo->currentData().toDouble();
+        prefs_["ink_prediction"] = predCheck->isChecked();
         prefs_["shape_snap"] = shapeSnapCheck->isChecked();
+        prefs_["highlighter_snap"] = hlSnapCheck->isChecked();
         prefs_["eraser_fade_preview"] = eraserPreviewCheck->isChecked();
         prefs_["auto_select_image"] = autoSelectImgCheck->isChecked();
         commitTabletCombosToLists();
@@ -676,10 +916,18 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
         prefs_["tablet_btn_modes"] = padModes_;
         prefs_["tablet_btn_key_sigs"] = padKeySigs_;
         prefs_["theme"] = themeCombo->currentData().toString();
-        prefs_["toolbar_pos"] = dockPos->currentData().toString();
+        const QString mPos = dockPos->currentData().toString();
+        const QString pMode = propsModeCombo->currentData().toString();
+        QString pPos = propsPosCombo->currentData().toString();
+        if (pPos == mPos) pPos = oppositeEdge(mPos);
+        prefs_["toolbar_pos"] = mPos;
+        prefs_["tool_props_mode"] = pMode;
+        prefs_["tool_props_pos"] = pPos;
         prefs_["cursor_style"] = cursorCombo->currentData().toString();
         prefs_["show_zoom"] = showZoom->isChecked();
         prefs_["show_scrollbar"] = showScroll->isChecked();
+        prefs_["show_favorites_bar"] = showFavBar->isChecked();
+        prefs_["start_maximized"] = startMaxCheck->isChecked();
         prefs_["accent_color"] = *chosenAccent;
         prefs_["pen_palette_dark"] = *penPaletteDark;
         prefs_["pen_palette_light"] = *penPaletteLight;
@@ -688,6 +936,8 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
         delete chosenBgLight;
         delete bgDarkBtns;
         delete bgLightBtns;
+        delete chosenPatColor;
+        delete patColorBtns;
         delete chosenAccent;
         delete accentBtns;
         delete penPaletteDark;
@@ -695,11 +945,13 @@ void SlateSettingsDialog::initUi(const TabletDeviceInfo& initialTablet) {
         delete hlPalette;
         accept();
     });
-    connect(this, &QDialog::rejected, this, [chosenBgDark, chosenBgLight, bgDarkBtns, bgLightBtns, chosenAccent, accentBtns, penPaletteDark, penPaletteLight, hlPalette]() {
+    connect(this, &QDialog::rejected, this, [chosenBgDark, chosenBgLight, bgDarkBtns, bgLightBtns, chosenPatColor, patColorBtns, chosenAccent, accentBtns, penPaletteDark, penPaletteLight, hlPalette]() {
         delete chosenBgDark;
         delete chosenBgLight;
         delete bgDarkBtns;
         delete bgLightBtns;
+        delete chosenPatColor;
+        delete patColorBtns;
         delete chosenAccent;
         delete accentBtns;
         delete penPaletteDark;

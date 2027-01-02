@@ -18,6 +18,7 @@ struct StrokePoint {
     double x = 0.0;
     double y = 0.0;
     double pressure = 0.7;
+    double tilt = 0.0;  // normalized 0.0..1.0 from stylus ±60° tilt magnitude
 };
 
 struct BoardItem {
@@ -60,11 +61,16 @@ struct BoardItem {
     mutable QPainterPath cachedSplinePath;
     mutable bool pathDirty = true;
     mutable bool cachedSmooth = true;
+    mutable QPainterPath cachedRibbonPath;
+    mutable bool ribbonDirty = true;
+    mutable quint64 cachedRibbonKey = 0;
 
     void invalidateGeometry() const;
     QRectF boundingRect() const;
     QRectF tightBounds() const;
     const QPainterPath& ensureSplinePath(bool smooth) const;
+    const QPainterPath& ensureRibbonPath(bool smooth, bool usePressure, bool useTilt, double pressureGamma = 1.0) const;
+    bool hasVariableWidth(bool usePressure, bool useTilt) const;
     void translate(double dx, double dy);
     const QImage& ensureImage() const;
     std::shared_ptr<BoardItem> clone() const;
@@ -76,6 +82,7 @@ struct BoardState {
     QVector<std::shared_ptr<BoardItem>> items;
     QString bgColor = "#12141A";
     QString bgPattern = "dots";
+    QString patternColor;                // empty = auto-contrast from bgColor
     int gridSpacing = 32;
     double gridOpacity = 0.22;
     QString mode = "board";              // board | pdf
@@ -93,8 +100,29 @@ struct BoardState {
     double zoom = 1.0;
 };
 
+struct SlateExportOptions {
+    enum class Format { Pdf, Png, Svg };
+
+    bool withBackground = true;
+    bool withPattern = true;
+    QString bgColorOverride;   // empty = use canvas bgColor
+    QString patternOverride;   // empty = use canvas bgPattern
+    bool adaptInkContrast = true;
+};
+
+struct ColorAdaptPair {
+    QString original;
+    QString adapted;
+};
+
+double colorContrastRatio(const QColor& a, const QColor& b);
+QString adaptColorForExportBg(const QString& colorHex, const QColor& exportBg, bool isHighlighter = false);
+BoardState prepareBoardForExport(const BoardState& src, const SlateExportOptions& opts,
+                                 QVector<ColorAdaptPair>* adaptedColorsOut = nullptr);
+
 bool saveSlateFile(const QString& path, const BoardState& state, QString* errOut = nullptr);
 bool loadSlateFile(const QString& path, BoardState& out, QString* errOut = nullptr);
-bool exportSvgFile(const QString& path, const BoardState& state, QString* errOut = nullptr);
+bool exportSvgFile(const QString& path, const BoardState& state, QString* errOut = nullptr,
+                   const SlateExportOptions& opts = SlateExportOptions{});
 
 }  // namespace slate

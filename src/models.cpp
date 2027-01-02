@@ -3,6 +3,7 @@
 #include <QBuffer>
 #include <QDataStream>
 #include <QFile>
+#include <QFileInfo>
 #include <QFontMetricsF>
 #include <QHash>
 #include <QJsonArray>
@@ -23,6 +24,7 @@ QString newId() {
 void BoardItem::invalidateGeometry() const {
     boundsDirty = true;
     pathDirty = true;
+    ribbonDirty = true;
 }
 
 QRectF BoardItem::tightBounds() const {
@@ -103,23 +105,163 @@ QRectF BoardItem::boundingRect() const {
     return cachedBounds;
 }
 
+namespace {
+
+struct CubicSpan {
+    QPointF p1;
+    QPointF c1;
+    QPointF c2;
+    QPointF p2;
+    double r1 = 1.75;
+    double r2 = 1.75;
+};
+
+double strokePointHalfWidth(const BoardItem& it, const StrokePoint& pt,
+                            bool usePressure, bool useTilt, double pressureGamma) {
+    const bool hl = (it.penType == "highlighter");
+    double pMul = 1.0;
+    if (usePressure && !hl) {
+        const double pAdj = std::pow(std::clamp(pt.pressure, 0.0, 1.0), std::clamp(pressureGamma, 0.4, 2.2));
+        pMul = 0.40 + 0.90 * pAdj;
+    }
+    double tMul = 1.0;
+    if (useTilt && pt.tilt > 0.12) {
+        const double tn = std::clamp((pt.tilt - 0.12) / 0.88, 0.0, 1.0);
+        tMul = hl ? (1.0 + 1.50 * std::pow(tn, 1.1)) : (1.0 + 2.60 * std::pow(tn, 1.15));
+    }
+    return std::max(0.4, 0.5 * it.width * pMul * tMul);
+}
+
+QVector<CubicSpan> buildCentripetalSpans(const BoardItem& it, bool smooth,
+                                         bool usePressure, bool useTilt, double pressureGamma) {
+    QVector<StrokePoint> pts;
+    pts.reserve(it.points.size());
+    for (int i = 0; i < it.points.size(); ++i) {
+        const auto& pt = it.points[i];
+        if (pts.isEmpty() || i + 1 == it.points.size()) {
+            if (!pts.isEmpty() && std::hypot(pt.x - pts.last().x, pt.y - pts.last().y) < 1e-4) {
+                pts.last() = pt;
+            } else {
+                pts.append(pt);
+            }
+        } else if (std::hypot(pt.x - pts.last().x, pt.y - pts.last().y) >= 0.05) {
+            pts.append(pt);
+        }
+    }
+
+    QVector<CubicSpan> spans;
+    if (pts.size() < 2) return spans;
+    const int n = pts.size();
+    spans.reserve(n - 1);
+
+    auto ptRadius = [&](const StrokePoint& s) {
+        return strokePointHalfWidth(it, s, usePressure, useTilt, pressureGamma);
+    };
+
+    for (int i = 0; i < n - 1; ++i) {
+        const QPointF p1(pts[i].x, pts[i].y);
+        const QPointF p2(pts[i + 1].x, pts[i + 1].y);
+        const double r1 = ptRadius(pts[i]);
+        const double r2 = ptRadius(pts[i + 1]);
+        const QPointF seg = p2 - p1;
+        const double segLen = std::hypot(seg.x(), seg.y());
+
+        if (!smooth || n < 3 || segLen < 1e-4) {
+            spans.append({p1, p1 + seg / 3.0, p1 + (seg * 2.0) / 3.0, p2, r1, r2});
+            continue;
+        }
+
+        const QPointF p0 = (i > 0) ? QPointF(pts[i - 1].x, pts[i - 1].y) : (2.0 * p1 - p2);
+        const QPointF p3 = (i + 2 < n) ? QPointF(pts[i + 2].x, pts[i + 2].y) : (2.0 * p2 - p1);
+
+        const double d1 = std::max(0.15, std::sqrt(std::hypot(p1.x() - p0.x(), p1.y() - p0.y())));
+        const double d2 = std::max(0.15, std::sqrt(segLen));
+        const double d3 = std::max(0.15, std::sqrt(std::hypot(p3.x() - p2.x(), p3.y() - p2.y())));
+
+        QPointF h1 = (d1 * d1 * seg + d2 * d2 * (p1 - p0)) / (3.0 * d1 * (d1 + d2));
+        QPointF h2 = -(d3 * d3 * seg + d2 * d2 * (p3 - p2)) / (3.0 * d3 * (d2 + d3));
+
+        const double maxHandle = 0.48 * segLen;
+        const double len1 = std::hypot(h1.x(), h1.y());
+        if (len1 > maxHandle && len1 > 1e-6) h1 *= (maxHandle / len1);
+        const double len2 = std::hypot(h2.x(), h2.y());
+        if (len2 > maxHandle && len2 > 1e-6) h2 *= (maxHandle / len2);
+
+        spans.append({p1, p1 + h1, p2 + h2, p2, r1, r2});
+    }
+    return spans;
+}
+
+QPointF evalCubicPos(const CubicSpan& sp, double t) {
+    const double u = 1.0 - t;
+    const double uu = u * u;
+    const double tt = t * t;
+    return (uu * u) * sp.p1 + (3.0 * uu * t) * sp.c1 + (3.0 * u * tt) * sp.c2 + (tt * t) * sp.p2;
+}
+
+QPointF evalCubicTan(const CubicSpan& sp, double t) {
+    const double u = 1.0 - t;
+    QPointF d = (3.0 * u * u) * (sp.c1 - sp.p1) + (6.0 * u * t) * (sp.c2 - sp.c1) + (3.0 * t * t) * (sp.p2 - sp.c2);
+    if (std::hypot(d.x(), d.y()) < 1e-6) d = sp.p2 - sp.p1;
+    return d;
+}
+
+QString painterPathToSvgD(const QPainterPath& path) {
+    QString d;
+    d.reserve(path.elementCount() * 14);
+    for (int i = 0; i < path.elementCount(); ++i) {
+        const QPainterPath::Element e = path.elementAt(i);
+        if (e.type == QPainterPath::MoveToElement) {
+            if (!d.isEmpty()) d += ' ';
+            d += QString("M %1 %2").arg(e.x, 0, 'f', 2).arg(e.y, 0, 'f', 2);
+        } else if (e.type == QPainterPath::LineToElement) {
+            d += QString(" L %1 %2").arg(e.x, 0, 'f', 2).arg(e.y, 0, 'f', 2);
+        } else if (e.type == QPainterPath::CurveToElement && i + 2 < path.elementCount()) {
+            const QPainterPath::Element c2 = path.elementAt(i + 1);
+            const QPainterPath::Element end = path.elementAt(i + 2);
+            d += QString(" C %1 %2 %3 %4 %5 %6")
+                     .arg(e.x, 0, 'f', 2).arg(e.y, 0, 'f', 2)
+                     .arg(c2.x, 0, 'f', 2).arg(c2.y, 0, 'f', 2)
+                     .arg(end.x, 0, 'f', 2).arg(end.y, 0, 'f', 2);
+            i += 2;
+        }
+    }
+    return d;
+}
+
+}  // namespace
+
+bool BoardItem::hasVariableWidth(bool usePressure, bool useTilt) const {
+    if (points.size() < 2) return false;
+    if (useTilt) {
+        for (const auto& pt : points) {
+            if (pt.tilt > 0.12) return true;
+        }
+    }
+    if (usePressure && penType != "highlighter") {
+        double minP = points[0].pressure, maxP = points[0].pressure;
+        for (const auto& pt : points) {
+            minP = std::min(minP, pt.pressure);
+            maxP = std::max(maxP, pt.pressure);
+        }
+        if ((maxP - minP) >= 0.03) return true;
+    }
+    return false;
+}
+
 const QPainterPath& BoardItem::ensureSplinePath(bool smooth) const {
     if (!pathDirty && cachedSmooth == smooth && !cachedSplinePath.isEmpty()) {
         return cachedSplinePath;
     }
     QPainterPath path;
-    if (points.size() >= 2) {
-        path.moveTo(points[0].x, points[0].y);
-        if (smooth && points.size() >= 3) {
-            for (int i = 1; i < points.size() - 1; ++i) {
-                const double mx = (points[i].x + points[i + 1].x) * 0.5;
-                const double my = (points[i].y + points[i + 1].y) * 0.5;
-                path.quadTo(points[i].x, points[i].y, mx, my);
-            }
-            path.lineTo(points.last().x, points.last().y);
-        } else {
-            for (int i = 1; i < points.size(); ++i) {
-                path.lineTo(points[i].x, points[i].y);
+    const auto spans = buildCentripetalSpans(*this, smooth, false, false, 1.0);
+    if (!spans.isEmpty()) {
+        path.moveTo(spans[0].p1);
+        for (const auto& sp : spans) {
+            if (smooth && points.size() >= 3) {
+                path.cubicTo(sp.c1, sp.c2, sp.p2);
+            } else {
+                path.lineTo(sp.p2);
             }
         }
     }
@@ -127,6 +269,96 @@ const QPainterPath& BoardItem::ensureSplinePath(bool smooth) const {
     cachedSmooth = smooth;
     pathDirty = false;
     return cachedSplinePath;
+}
+
+const QPainterPath& BoardItem::ensureRibbonPath(bool smooth, bool usePressure, bool useTilt, double pressureGamma) const {
+    const quint64 key = (static_cast<quint64>(smooth ? 1 : 0)) |
+                        (static_cast<quint64>(usePressure ? 1 : 0) << 1) |
+                        (static_cast<quint64>(useTilt ? 1 : 0) << 2) |
+                        (static_cast<quint64>(qRound(std::clamp(pressureGamma, 0.4, 2.2) * 1000.0)) << 4);
+    if (!ribbonDirty && cachedRibbonKey == key && !cachedRibbonPath.isEmpty()) {
+        return cachedRibbonPath;
+    }
+
+    QPainterPath ribbon;
+    ribbon.setFillRule(Qt::WindingFill);
+    const auto spans = buildCentripetalSpans(*this, smooth, usePressure, useTilt, pressureGamma);
+    if (spans.isEmpty()) {
+        if (!points.isEmpty()) {
+            const double r = strokePointHalfWidth(*this, points[0], usePressure, useTilt, pressureGamma);
+            ribbon.addEllipse(QPointF(points[0].x, points[0].y), r, r);
+        }
+        cachedRibbonPath = std::move(ribbon);
+        cachedRibbonKey = key;
+        ribbonDirty = false;
+        return cachedRibbonPath;
+    }
+
+    struct RailSample { QPointF center; QPointF normal; double r; };
+    QVector<RailSample> samples;
+    samples.reserve(spans.size() * 6);
+
+    QPointF prevNormal(0.0, -1.0);
+    bool haveNormal = false;
+    auto pushSample = [&](const QPointF& pos, QPointF tan, double rad) {
+        const double tLen = std::hypot(tan.x(), tan.y());
+        QPointF n = (tLen > 1e-6) ? QPointF(-tan.y() / tLen, tan.x() / tLen) : prevNormal;
+        if (haveNormal && QPointF::dotProduct(n, prevNormal) < -0.92) {
+            n = prevNormal;
+        }
+        prevNormal = n;
+        haveNormal = true;
+        samples.append({pos, n, rad});
+    };
+
+    for (int s = 0; s < spans.size(); ++s) {
+        const auto& sp = spans[s];
+        const double chord = std::hypot(sp.p2.x() - sp.p1.x(), sp.p2.y() - sp.p1.y());
+        const int steps = (smooth && points.size() >= 3)
+                              ? std::clamp(static_cast<int>(std::ceil(chord / 3.5)), 4, 14)
+                              : std::clamp(static_cast<int>(std::ceil(chord / 8.0)), 2, 6);
+        for (int k = (s == 0 ? 0 : 1); k <= steps; ++k) {
+            const double t = static_cast<double>(k) / steps;
+            const double wEase = t * t * (3.0 - 2.0 * t);
+            const double rad = sp.r1 + (sp.r2 - sp.r1) * wEase;
+            pushSample(evalCubicPos(sp, t), evalCubicTan(sp, t), rad);
+        }
+    }
+
+    if (samples.size() >= 2) {
+        const bool flatCaps = (penType == "highlighter");
+        ribbon.moveTo(samples.first().center + samples.first().normal * samples.first().r);
+        for (int i = 1; i < samples.size(); ++i) {
+            ribbon.lineTo(samples[i].center + samples[i].normal * samples[i].r);
+        }
+        const auto& last = samples.last();
+        if (!flatCaps) {
+            const double startAng = std::atan2(last.normal.y(), last.normal.x());
+            constexpr int kArcSteps = 7;
+            for (int a = 1; a < kArcSteps; ++a) {
+                const double ang = startAng - (M_PI * a) / kArcSteps;
+                ribbon.lineTo(last.center + QPointF(std::cos(ang), std::sin(ang)) * last.r);
+            }
+        }
+        for (int i = samples.size() - 1; i >= 0; --i) {
+            ribbon.lineTo(samples[i].center - samples[i].normal * samples[i].r);
+        }
+        const auto& first = samples.first();
+        if (!flatCaps) {
+            const double startAng = std::atan2(-first.normal.y(), -first.normal.x());
+            constexpr int kArcSteps = 7;
+            for (int a = 1; a < kArcSteps; ++a) {
+                const double ang = startAng - (M_PI * a) / kArcSteps;
+                ribbon.lineTo(first.center + QPointF(std::cos(ang), std::sin(ang)) * first.r);
+            }
+        }
+        ribbon.closeSubpath();
+    }
+
+    cachedRibbonPath = std::move(ribbon);
+    cachedRibbonKey = key;
+    ribbonDirty = false;
+    return cachedRibbonPath;
 }
 
 void BoardItem::translate(double dx, double dy) {
@@ -158,6 +390,7 @@ const QImage& BoardItem::ensureImage() const {
 
 std::shared_ptr<BoardItem> BoardItem::clone() const {
     auto c = std::make_shared<BoardItem>(*this);
+    c->cachedImage = QImage();
     c->invalidateGeometry();
     return c;
 }
@@ -174,6 +407,7 @@ QJsonObject BoardItem::toJson() const {
                 p.append(pt.x);
                 p.append(pt.y);
                 p.append(pt.pressure);
+                if (pt.tilt > 0.01) p.append(pt.tilt);
                 pts.append(p);
             }
             o["points"] = pts;
@@ -235,6 +469,7 @@ std::shared_ptr<BoardItem> BoardItem::fromJson(const QJsonObject& obj) {
                 pt.x = pa[0].toDouble();
                 pt.y = pa[1].toDouble();
                 pt.pressure = pa.size() > 2 ? pa[2].toDouble(0.7) : 0.7;
+                pt.tilt = pa.size() > 3 ? std::clamp(pa[3].toDouble(0.0), 0.0, 1.0) : 0.0;
                 it->points.append(pt);
             }
         }
@@ -535,10 +770,23 @@ static QString guessAssetExt(const QByteArray& bytes) {
 
 bool saveSlateFile(const QString& path, const BoardState& state, QString* errOut) {
     QVector<ZipEntryIn> zipEntries;
-    const bool hasEmbeddedPdf = !state.pdfBytes.isEmpty();
+    QByteArray lazyPdfBytes;
+    const QByteArray* pdfBytesPtr = !state.pdfBytes.isEmpty() ? &state.pdfBytes : nullptr;
+    if (!pdfBytesPtr && !state.sourcePdfPath.isEmpty()) {
+        QFileInfo pdfInfo(state.sourcePdfPath);
+        // Embed external PDFs up to 64 MB directly in .slate archive; keep disk link for huge PDFs
+        if (pdfInfo.exists() && pdfInfo.size() > 0 && pdfInfo.size() <= 64LL * 1024 * 1024) {
+            QFile pf(state.sourcePdfPath);
+            if (pf.open(QIODevice::ReadOnly)) {
+                lazyPdfBytes = pf.readAll();
+                if (!lazyPdfBytes.isEmpty()) pdfBytesPtr = &lazyPdfBytes;
+            }
+        }
+    }
+    const bool hasEmbeddedPdf = (pdfBytesPtr != nullptr && !pdfBytesPtr->isEmpty());
     if (hasEmbeddedPdf) {
         // Store PDF binary directly once instead of 30+ base64 page JPEGs
-        zipEntries.append({QStringLiteral("assets/source.pdf"), state.pdfBytes, false});
+        zipEntries.append({QStringLiteral("assets/source.pdf"), *pdfBytesPtr, false});
     }
 
     QJsonObject root;
@@ -546,6 +794,7 @@ bool saveSlateFile(const QString& path, const BoardState& state, QString* errOut
     root["version"] = 4;
     root["bg_color"] = state.bgColor;
     root["bg_pattern"] = state.bgPattern;
+    if (!state.patternColor.isEmpty()) root["pattern_color"] = state.patternColor;
     root["grid_spacing"] = state.gridSpacing;
     root["grid_opacity"] = state.gridOpacity;
     root["mode"] = state.mode;
@@ -663,6 +912,7 @@ bool loadSlateFile(const QString& path, BoardState& out, QString* errOut) {
     out = BoardState{};
     out.bgColor = root["bg_color"].toString("#12141A");
     out.bgPattern = root["bg_pattern"].toString("dots");
+    out.patternColor = root["pattern_color"].toString();
     out.gridSpacing = root["grid_spacing"].toInt(32);
     out.gridOpacity = root["grid_opacity"].toDouble(0.22);
     out.mode = root["mode"].toString("board");
@@ -737,7 +987,157 @@ static QString svgImageDataUri(const BoardItem& it) {
     return QString("data:%1;base64,%2").arg(mime, QString::fromLatin1(raw.toBase64()));
 }
 
-bool exportSvgFile(const QString& path, const BoardState& state, QString* errOut) {
+static double srgbToLinear(double c) {
+    return (c <= 0.03928) ? (c / 12.92) : std::pow((c + 0.055) / 1.055, 2.4);
+}
+
+static double relativeLuminance(const QColor& col) {
+    return 0.2126 * srgbToLinear(col.redF()) +
+           0.7152 * srgbToLinear(col.greenF()) +
+           0.0722 * srgbToLinear(col.blueF());
+}
+
+double colorContrastRatio(const QColor& a, const QColor& b) {
+    const double l1 = relativeLuminance(a);
+    const double l2 = relativeLuminance(b);
+    return (std::max(l1, l2) + 0.05) / (std::min(l1, l2) + 0.05);
+}
+
+QString adaptColorForExportBg(const QString& colorHex, const QColor& exportBg, bool isHighlighter) {
+    if (colorHex.compare("rainbow", Qt::CaseInsensitive) == 0) return colorHex;
+    const QColor orig(colorHex);
+    if (!orig.isValid() || !exportBg.isValid()) return colorHex;
+
+    const double cr = colorContrastRatio(orig, exportBg);
+    const double minCr = isHighlighter ? 1.18 : 3.20;
+    if (cr >= minCr) return colorHex;
+
+    const auto withOrigAlpha = [&](QColor c) {
+        if (orig.alpha() < 255) {
+            c.setAlpha(orig.alpha());
+            return c.name(QColor::HexArgb);
+        }
+        return c.name();
+    };
+
+    const bool bgIsLight = relativeLuminance(exportBg) > 0.35;
+    if (isHighlighter) {
+        return withOrigAlpha(QColor(bgIsLight ? QStringLiteral("#E2E8F0") : QStringLiteral("#94A3B8")));
+    }
+
+    float h = 0.0f, s = 0.0f, l = 0.0f, a = 1.0f;
+    orig.getHslF(&h, &s, &l, &a);
+    if (h < 0.0f || s < 0.18f) {
+        return withOrigAlpha(QColor(bgIsLight ? QStringLiteral("#0F172A") : QStringLiteral("#F8FAFC")));
+    }
+
+    // Preserve hue cleanly; gently warm pure yellows before darkening so they render rich amber instead of olive
+    if (bgIsLight && h >= 0.11f && h <= 0.19f) {
+        h = 0.095f;
+        s = std::max(s, 0.80f);
+    } else if (bgIsLight) {
+        s = std::max(s, 0.72f);
+    } else {
+        s = std::max(s, 0.70f);
+    }
+
+    const double targetCr = 4.6;
+    if (bgIsLight) {
+        double hi = std::max(0.08, static_cast<double>(l));
+        double lo = 0.10;
+        QColor best = QColor::fromHslF(h, s, static_cast<float>(lo));
+        for (int iter = 0; iter < 18; ++iter) {
+            const double mid = 0.5 * (lo + hi);
+            const QColor cand = QColor::fromHslF(h, s, static_cast<float>(mid));
+            if (colorContrastRatio(cand, exportBg) >= targetCr) {
+                best = cand;
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return withOrigAlpha(best);
+    } else {
+        double lo = std::min(0.92, static_cast<double>(l));
+        double hi = 0.92;
+        QColor best = QColor::fromHslF(h, s, static_cast<float>(hi));
+        for (int iter = 0; iter < 18; ++iter) {
+            const double mid = 0.5 * (lo + hi);
+            const QColor cand = QColor::fromHslF(h, s, static_cast<float>(mid));
+            if (colorContrastRatio(cand, exportBg) >= targetCr) {
+                best = cand;
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        return withOrigAlpha(best);
+    }
+}
+
+BoardState prepareBoardForExport(const BoardState& src, const SlateExportOptions& opts,
+                                 QVector<ColorAdaptPair>* adaptedColorsOut) {
+    BoardState out = src;
+    out.items.clear();
+    out.items.reserve(src.items.size());
+    for (const auto& it : src.items) {
+        if (it) out.items.append(it->clone());
+    }
+
+    const QString effectiveBgHex = opts.bgColorOverride.isEmpty() ? out.bgColor : opts.bgColorOverride;
+    const QString effectivePat = !opts.withPattern
+                                     ? QStringLiteral("none")
+                                     : (!opts.patternOverride.isEmpty() ? opts.patternOverride : out.bgPattern);
+    out.bgColor = opts.withBackground ? effectiveBgHex : QStringLiteral("#FFFFFF");
+    out.bgPattern = effectivePat;
+
+    const bool bgChanged = !opts.bgColorOverride.isEmpty() &&
+                           QColor(opts.bgColorOverride).isValid() &&
+                           QColor(opts.bgColorOverride) != QColor(src.bgColor);
+    const bool forceWhiteContrast = !opts.withBackground && QColor(src.bgColor).lightness() < 128;
+    if (!opts.adaptInkContrast || (!bgChanged && !forceWhiteContrast)) {
+        return out;
+    }
+
+    const QColor targetBg(bgChanged ? opts.bgColorOverride : QStringLiteral("#FFFFFF"));
+    QSet<QString> seenPairs;
+    auto mapCol = [&](const QString& colHex, bool isHl) -> QString {
+        const QString mapped = adaptColorForExportBg(colHex, targetBg, isHl);
+        if (adaptedColorsOut && mapped.compare(colHex, Qt::CaseInsensitive) != 0) {
+            const QString sig = colHex.toUpper() + "->" + mapped.toUpper();
+            if (!seenPairs.contains(sig)) {
+                seenPairs.insert(sig);
+                adaptedColorsOut->append({colHex.toUpper(), mapped.toUpper()});
+            }
+        }
+        return mapped;
+    };
+
+    for (const auto& it : out.items) {
+        if (!it || out.lockedIds.contains(it->id)) continue;
+        if (it->kind == BoardItem::Kind::Stroke) {
+            const bool isHl = (it->penType == "highlighter");
+            it->color = mapCol(it->color, isHl);
+        } else if (it->kind == BoardItem::Kind::Shape) {
+            it->color = mapCol(it->color, false);
+            if (!it->fillColor.isEmpty() && colorContrastRatio(QColor(it->fillColor), targetBg) < 1.18) {
+                it->fillColor = mapCol(it->fillColor, false);
+            }
+        } else if (it->kind == BoardItem::Kind::Text) {
+            it->color = mapCol(it->color, false);
+        }
+    }
+    if (!out.patternColor.isEmpty()) {
+        const QColor pc(out.patternColor);
+        if (pc.isValid() && colorContrastRatio(pc, targetBg) < 1.35) {
+            out.patternColor = adaptColorForExportBg(out.patternColor, targetBg, false);
+        }
+    }
+    return out;
+}
+
+bool exportSvgFile(const QString& path, const BoardState& stateIn, QString* errOut, const SlateExportOptions& opts) {
+    const BoardState state = prepareBoardForExport(stateIn, opts);
     QRectF bounds;
     bool first = true;
     for (const auto& it : state.items) {
@@ -752,8 +1152,10 @@ bool exportSvgFile(const QString& path, const BoardState& state, QString* errOut
     QString svg;
     svg += QString("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%1\" height=\"%2\" viewBox=\"%3 %4 %1 %2\">\n")
                .arg(bounds.width()).arg(bounds.height()).arg(bounds.x()).arg(bounds.y());
-    svg += QString("  <rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" fill=\"%5\"/>\n")
-               .arg(bounds.x()).arg(bounds.y()).arg(bounds.width()).arg(bounds.height()).arg(xmlEsc(state.bgColor));
+    if (opts.withBackground) {
+        svg += QString("  <rect x=\"%1\" y=\"%2\" width=\"%3\" height=\"%4\" fill=\"%5\"/>\n")
+                   .arg(bounds.x()).arg(bounds.y()).arg(bounds.width()).arg(bounds.height()).arg(xmlEsc(state.bgColor));
+    }
 
     for (const auto& it : state.items) {
         if (!it) continue;
@@ -766,18 +1168,12 @@ bool exportSvgFile(const QString& path, const BoardState& state, QString* errOut
                                .arg(it->points[i].x).arg(it->points[i].y)
                                .arg(rc.name()).arg(it->width).arg(it->opacity);
                 }
+            } else if (it->style == "solid" && it->hasVariableWidth(true, true)) {
+                const QString d = painterPathToSvgD(it->ensureRibbonPath(true, true, true, 1.0)) + " Z";
+                svg += QString("  <path d=\"%1\" fill=\"%2\" fill-opacity=\"%3\" fill-rule=\"nonzero\" stroke=\"none\"/>\n")
+                           .arg(d, xmlEsc(it->color)).arg(it->opacity);
             } else {
-                QString d = QString("M %1 %2").arg(it->points[0].x).arg(it->points[0].y);
-                if (it->points.size() >= 3) {
-                    for (int i = 1; i < it->points.size() - 1; ++i) {
-                        const double mx = (it->points[i].x + it->points[i + 1].x) * 0.5;
-                        const double my = (it->points[i].y + it->points[i + 1].y) * 0.5;
-                        d += QString(" Q %1 %2 %3 %4").arg(it->points[i].x).arg(it->points[i].y).arg(mx).arg(my);
-                    }
-                    d += QString(" L %1 %2").arg(it->points.last().x).arg(it->points.last().y);
-                } else {
-                    d += QString(" L %1 %2").arg(it->points[1].x).arg(it->points[1].y);
-                }
+                const QString d = painterPathToSvgD(it->ensureSplinePath(true));
                 const QString cap = (it->penType == "highlighter") ? "butt" : "round";
                 const QString join = (it->penType == "highlighter") ? "bevel" : "round";
                 svg += QString("  <path d=\"%1\" fill=\"none\" stroke=\"%2\" stroke-width=\"%3\" stroke-opacity=\"%4\" stroke-linecap=\"%5\" stroke-linejoin=\"%6\"%7/>\n")

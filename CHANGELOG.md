@@ -3,6 +3,25 @@
 All notable changes to **Slate** are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [0.9.0] - 2027-01-02
+
+### Added
+- **Fluid Handwriting Engine:** Uncompressed high-rate digitizer/mouse capture, adaptive One-Euro jitter stabilization (`Stroke Stabilizer`), `Soft / Balanced / Firm` pressure response curves, corner-safe predictive nib tip, centripetal Catmull-Rom cubic Bézier curves, and smooth `WindingFill` variable-width ribbons.
+- **On-Stroke & Pan/Zoom Viewport Caching:** Temporary RAM-only viewport snapshots eliminate background redraw cost while drawing and smooth out rapid pan/pinch-zoom frames before crisply settling.
+- **PDF Navigator, Outline, Search & Hyperlinks:** Collapsible left sidebar with lazy-loaded PDF page thumbnails, document outline bookmarks, text search with match navigation, and clickable internal/external PDF links.
+- **Note-Taking Workflow Tools:** Quick **Favorites Pen Slots** bar (with tablet **Cycle Favorite Pen** button), **Draw-and-Hold Straight Highlighter Snap**, **Insert Vertical Space (`G`)** tool, **Paper Templates**, and **Auto-Save + Crash Recovery** (`Restore` / `Discard`).
+- **Smart Export Dialog with Live Preview:** Compact export modal with multi-page live preview, Print-friendly light paper conversion, contrast-aware ink adaptation (non-conflicting ink untouched), and PDF-only cleanup when exporting annotated PDFs.
+- **4-Edge Dock & Pinned Tool Settings Ribbon:** Main toolbar docks on Top, Bottom, Left, or Right edge, with an optional always-visible secondary Tool Settings bar pinned on a separate non-conflicting edge.
+- **Custom Slate Color Picker:** Replaced system color popups across the entire app with a unified dark/light themed SV plane + hue/alpha picker and hex editor.
+- **Trackpad Gestures:** Native two-finger pinch-zoom and panning without interrupting active stylus writing.
+
+### Changed
+- **PDF & Heap Memory Optimization:** Disk-backed PDF loading, bounded `32 MB` tile LRU cache, `64`-item thumbnail cache with offscreen list pruning, Copy-on-Write locked PDF snapshots, and glibc heap trimming cut large-PDF RAM sharply and reclaim memory on board close.
+- **Redesigned Settings & Secondary Bar Polish:** Card-grouped Settings tabs (`Canvas & Defaults`, `Workspace & Theme`, `Writing & Tools`, `Color Palettes`, `Tablet & Pen`), refined vertical/horizontal secondary ribbon proportions, vector-drawn stroke width dots, and themed scrollbars across sidebars and dialogs.
+
+### Fixed
+- **Crash & Layout Fixes:** Resolved constructor crash when launching directly into pinned tool settings mode, fixed fullscreen unmaximize window restore, centered initial paged/PDF boards on startup, repaired light/dark scrollbar styling, and matched mouse wheel scrolling speed on canvas and PDF views.
+
 ## [0.8.0] - 2026-12-30
 
 ### Added

@@ -27,8 +27,11 @@
     <file alias="icons/ui/plus.svg">src/icons/plus.svg</file>
     <file alias="icons/ui/rect.svg">src/icons/rect.svg</file>
     <file alias="icons/ui/redo.svg">src/icons/redo.svg</file>
+    <file alias="icons/ui/search.svg">src/icons/search.svg</file>
     <file alias="icons/ui/select.svg">src/icons/select.svg</file>
     <file alias="icons/ui/settings.svg">src/icons/settings.svg</file>
+    <file alias="icons/ui/sidebar.svg">src/icons/sidebar.svg</file>
+    <file alias="icons/ui/spacer.svg">src/icons/spacer.svg</file>
     <file alias="icons/ui/sun.svg">src/icons/sun.svg</file>
     <file alias="icons/ui/text.svg">src/icons/text.svg</file>
     <file alias="icons/ui/trash.svg">src/icons/trash.svg</file>
