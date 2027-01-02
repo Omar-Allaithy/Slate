@@ -22,7 +22,9 @@
 
 class QBuffer;
 class QPdfDocument;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
 class QPdfLinkModel;
+#endif
 class QTextEdit;
 class QVariantAnimation;
 
@@ -468,7 +470,9 @@ private:
     QByteArray pdfBytes_;
     std::unique_ptr<QPdfDocument> pdfDoc_;
     std::unique_ptr<QBuffer> pdfDocBuffer_;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
     mutable std::unique_ptr<QPdfLinkModel> linkModel_;
+#endif
     mutable QCache<QString, QImage> pdfTileCache_;
     QHash<int, QList<QRectF>> pdfSearchMatches_;
     int activeSearchPdfPage_ = -1;

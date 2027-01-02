@@ -4280,9 +4280,11 @@ void SlateMainWindow::ensurePdfSearchModel() {
     };
     connect(pdfSearchModel_, &QAbstractItemModel::rowsInserted, this, scheduleSearchRefresh);
     connect(pdfSearchModel_, &QAbstractItemModel::modelReset, this, scheduleSearchRefresh);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     connect(pdfSearchModel_, &QPdfSearchModel::statusChanged, this, [scheduleSearchRefresh](QPdfSearchModel::Status) {
         scheduleSearchRefresh();
     });
+#endif
     pdfSearchModel_->setDocument(doc);
     if (pdfSearchEdit_ && !pdfSearchEdit_->text().trimmed().isEmpty()) {
         pdfSearchModel_->setSearchString(pdfSearchEdit_->text().trimmed());
@@ -4536,7 +4538,11 @@ void SlateMainWindow::refreshPdfSearchResults(bool jumpToActive) {
     }
     canvas->setPdfSearchHighlights(activePage, activeRect, byPage);
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     const bool searching = (pdfSearchModel_->status() == QPdfSearchModel::Status::Searching);
+#else
+    const bool searching = false;
+#endif
     if (total == 0) {
         pdfSearchStatusLbl_->setText(searching ? "Searching..." : "No matches found.");
     } else {

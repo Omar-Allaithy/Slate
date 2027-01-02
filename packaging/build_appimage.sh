@@ -94,6 +94,10 @@ fi
 QT_PLUGINS_DIR=""
 if [[ -n "$REAL_QMAKE" ]]; then
     QT_PLUGINS_DIR="$("$REAL_QMAKE" -query QT_INSTALL_PLUGINS 2>/dev/null || true)"
+    QT_LIBS_DIR="$("$REAL_QMAKE" -query QT_INSTALL_LIBS 2>/dev/null || true)"
+    if [[ -n "$QT_LIBS_DIR" && -d "$QT_LIBS_DIR" ]]; then
+        export LD_LIBRARY_PATH="$QT_LIBS_DIR:${LD_LIBRARY_PATH:-}"
+    fi
 fi
 
 # Create clean Qt plugins view omitting third-party KDE kimg_* codecs that break portability or bloat AppImage

@@ -20,7 +20,9 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPdfDocument>
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
 #include <QPdfLinkModel>
+#endif
 #include <QPdfWriter>
 #include <QPen>
 #include <QPixmapCache>
@@ -146,7 +148,9 @@ void SlateCanvas::clearPdfDoc(bool emitChanged) {
     activeSearchRect_ = QRectF();
     pendingLinkPress_ = QPdfLink{};
     linkHovered_ = false;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
     linkModel_.reset();
+#endif
     if (hadDoc) emit pdfDocumentAboutToClear();
     pdfTileCache_.clear();
     if (pdfDoc_) {
@@ -262,11 +266,15 @@ QPdfLink SlateCanvas::pdfLinkAtWorldPos(const QPointF& worldPos) const {
         if (ptSize.width() <= 0.0 || ptSize.height() <= 0.0) continue;
         const QPointF pt((worldPos.x() - pg->x) * ptSize.width() / std::max(1.0, pg->w),
                          (worldPos.y() - pg->y) * ptSize.height() / std::max(1.0, pg->h));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
         if (!linkModel_) linkModel_ = std::make_unique<QPdfLinkModel>();
         if (linkModel_->document() != pdfDoc_.get()) linkModel_->setDocument(pdfDoc_.get());
         if (linkModel_->page() != pg->pdfPageIndex) linkModel_->setPage(pg->pdfPageIndex);
         const QPdfLink link = linkModel_->linkAt(pt);
         if (link.isValid()) return link;
+#else
+        Q_UNUSED(pt);
+#endif
     }
     return QPdfLink{};
 }

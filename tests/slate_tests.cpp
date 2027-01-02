@@ -1989,8 +1989,12 @@ private slots:
         QCOMPARE(win.canvas->currentPageIdx, 0);
         const auto pg0 = win.canvas->pdfPageItems()[0];
         const QPointF linkWorld(pg0->x + pg0->w * 0.5, pg0->y + pg0->h * 0.12);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
         QVERIFY(win.canvas->followPdfLinkAtWorldPos(linkWorld));
         QCOMPARE(win.canvas->currentPageIdx, 1);
+#else
+        Q_UNUSED(linkWorld);
+#endif
 
         // Blank page insert & page reorder update thumbnail count and order; removePdf closes sidebar & hides toggle
         win.canvas->insertBlankPdfPageAfter(0);
